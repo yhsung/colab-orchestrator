@@ -147,6 +147,13 @@
 
 **注意**：Inkling 是 reasoning model，`max_tokens` 太小（例如 128）會全部用在 `reasoning_content`，`content` 會是空的——不是伺服器壞了。
 
+**omp 搭配 Inkling 的實測（2026-12-09）**：
+
+- omp 送出的 prompt 達 **32,449 token**（自帶 system prompt 與工具定義），所以 prefill 時間不可忽略；這不是模型胖，是 harness 大。
+- Seppia 是**單一生成槽**：請求在第一筆生成還沒結束時進來，會回 **HTTP 503 `server busy`（`retry-after-ms=1000`）**。omp 會自己重試，使用者只會覺得慢。
+- 純解碼實測 **51–63 tok/s**（`--drafter none`）；prompt 重用有效（`reuse=parked reused=32193`）。
+- 同樣一句「17 × 23」的 omp 端對端，實測出現 23.7 s 與 2–8 分鐘兩種結果：差別在 omp 讓它產生多少推理，不是伺服器快慢。因此 `inkling-colab` 在 omp 設定裡把 `maxTokens` 降到 **8192**、`thinking.defaultLevel` 設 `low`，避免單題燒掉數萬 token。
+
 ---
 
 ## 3. 防 Colab 閒置回收（Keepalive）與 Detached 執行規範
