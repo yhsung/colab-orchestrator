@@ -249,6 +249,10 @@
           supportsTools: true
   ```
 - 沒在服務的那一組 provider，呼叫時會 `connection refused`（該埠沒有伺服器）。這是輪替的正常狀態，不是設定錯誤。
+- **這份設定也納入版控**：`profiles/omp-models.yml` 是完整 profile，`profiles/install_omp_profile.sh install|restore` 負責安裝與還原（安裝前備份成 `models.yml.bak`，一律 0600）。
+  - `omp` 只讀 `~/.omp/agent/models.yml`；改了 provider 要同步回 profile，反之亦然。
+  - **repo 是 public，金鑰不得進版控**：profile 內只放 `REPLACE_WITH_STRATA_API_KEY`，由 `STRATA_API_KEY` 環境變數在安裝時注入；沒給就中止，避免裝出「看起來正常、其實 401」的設定。
+  - `strata-colab` 的 `baseUrl` 是 Quick Tunnel，每次重開都變；貼新 URL 後先確認 `/v1/models` 回 200。
 
 ### 5.2 端到端驗收清單
 1. 本機檢查 `GET /v1/models` 回傳 `200` 且包含 `Qwen/Qwen4-35B-A3B`（若啟用 `--api-key`，未帶金鑰須回 `401`）。

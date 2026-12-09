@@ -1,0 +1,101 @@
+# omp 特殊測試用 profile（納入版控）
+#
+# 安裝到 ~/.omp/agent/models.yml：
+#   STRATA_API_KEY=<key> ./profiles/install_omp_profile.sh install
+# 還原：
+#   ./profiles/install_omp_profile.sh restore
+#
+# 敏感資訊規則：此檔進 public repo，**不可**寫入真實金鑰。
+# 金鑰一律用 REPLACE_WITH_STRATA_API_KEY 佔位，由安裝腳本從環境變數注入。
+#
+# categories 只是註解，不是 omp 欄位：
+#   local-*   本機服務（kev / strata / inkling MLX）
+#   colab-*   Colab L4 上的 Seppia，透過 SSH 隧道；一次只跑一個模型
+#   tunnel-*  臨時 Quick Tunnel（URL 每次重開都變，僅適合單次煙霧測試）
+
+providers:
+  # ---- 本機 ----
+  kev:
+    baseUrl: http://127.0.0.1:8009
+    api: typesafe
+    auth: none
+    models:
+      - id: kev-latest
+        name: Kev (self-hosted)
+  strata:
+    baseUrl: http://127.0.0.1:8095/v1
+    api: openai-completions
+    auth: none
+    models:
+      - id: qwen3.6-35b-a3b
+        name: Qwen3.6-35B-A3B (Strata local)
+        input: [text, image]
+        contextWindow: 131072
+        maxTokens: 131064
+        tokenizer: qwen3
+        supportsTools: true
+  inkling:
+    baseUrl: http://127.0.0.1:8096/v1
+    api: openai-completions
+    auth: none
+    models:
+      - id: InterpreticAI/Inkling-2-Mini-MLX-4bit
+        name: Inkling-2-Mini MLX 4-bit (local)
+        input: [text, image]
+        contextWindow: 65536
+        maxTokens: 32768
+        reasoning: true
+        supportsTools: true
+
+  # ---- Colab L4（單卡輪替；用 switch_model.sh 切換）----
+  # 8097 -> 遠端 30000：Qwen4-35B-A3B（Seppia，DFlash2，kv=seal2，512K）
+  qwen4-colab:
+    baseUrl: http://127.0.0.1:8097/v1
+    api: openai-completions
+    auth: none
+    models:
+      - id: Qwen/Qwen4-35B-A3B
+        name: Qwen4-35B-A3B (Seppia Colab L4)
+        input: [text]
+        contextWindow: 524288
+        maxTokens: 32768
+        reasoning: true
+        supportsTools: true
+
+  # 8098 -> 遠端 30001：Inkling-2-Mini（Seppia，plain decode，dense=int8，512K）
+  # reasoning model：maxTokens 設太大會單題燒掉數萬 token，故壓到 8192。
+  inkling-colab:
+    baseUrl: http://127.0.0.1:8098/v1
+    api: openai-completions
+    auth: none
+    models:
+      - id: thinkingmachines/Inkling-2-Mini
+        name: Inkling-2-Mini (Seppia Colab L4)
+        input: [text]
+        contextWindow: 524288
+        maxTokens: 8192
+        reasoning: true
+        supportsTools: true
+        thinking:
+          mode: effort
+          efforts: [low, high]
+          defaultLevel: low
+
+  # ---- 臨時 Quick Tunnel（trycloudflare，最多 200 次請求；勿當主力）----
+  # baseUrl 每次重開 tunnel 都會變，貼新 URL 前先確認 /v1/models 回 200。
+  strata-colab:
+    baseUrl: https://speeches-barely-rom-mobility.trycloudflare.com/v1
+    api: openai-completions
+    apiKey: REPLACE_WITH_STRATA_API_KEY
+    models:
+      - id: qwen4-35b-a3b-compact
+        name: Qwen4-35B-A3B Compact (Strata Colab L4)
+        input: [text]
+        contextWindow: 262144
+        maxTokens: 32768
+        reasoning: true
+        supportsTools: true
+        thinking:
+          mode: effort
+          efforts: [low, high, xhigh]
+          defaultLevel: high

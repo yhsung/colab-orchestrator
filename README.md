@@ -30,6 +30,7 @@
 | `kv_sizer.py` | 換模型前先估 VRAM：依層型、context、KV 格式推算可容納的 GPU |
 | `setup_llama_qwen4.sh` / `start_llama_qwen4.sh` | A100（SM80，Seppia 不支援）的 llama.cpp 備援路線 |
 | `tests/` | Seppia 安裝與啟動的契約測試 |
+| `profiles/` | 版控用的 omp 測試 profile 與安裝腳本 |
 | `reports/` | 實測報告 |
 
 ## 快速開始
@@ -96,6 +97,17 @@ python3 -c 'import subprocess; subprocess.Popen(["/bin/bash","tunnel.sh"], start
 omp -p --no-session --model qwen4-colab/Qwen/Qwen4-35B-A3B "Reply with QWEN4_COLAB_OK and 17 * 23."
 omp -p --no-session --model inkling-colab/thinkingmachines/Inkling-2-Mini "Reply with INKLING_COLAB_OK and 17 * 23."
 ```
+
+### 設定也納入版控
+
+完整設定有一份在 [`profiles/omp-models.yml`](profiles/omp-models.yml)，當作特殊測試用的 profile。`omp` 本身仍只讀 `~/.omp/agent/models.yml`，兩者靠安裝腳本同步：
+
+```bash
+STRATA_API_KEY=<key> ./profiles/install_omp_profile.sh install   # 備份現有 -> models.yml.bak，權限 0600
+./profiles/install_omp_profile.sh restore                        # 還原備份
+```
+
+**金鑰不進版控**：repo 是 public，profile 裡只放 `REPLACE_WITH_STRATA_API_KEY` 佔位符，安裝時由 `STRATA_API_KEY` 注入；沒給就直接中止，避免裝出一份「看起來正常、其實 401」的設定。
 
 ## 換模型前先估 VRAM
 
