@@ -103,11 +103,14 @@ omp -p --no-session --model inkling-colab/thinkingmachines/Inkling-2-Mini "Reply
 完整設定有一份在 [`profiles/omp-models.yml`](profiles/omp-models.yml)，當作特殊測試用的 profile。`omp` 本身仍只讀 `~/.omp/agent/models.yml`，兩者靠安裝腳本同步：
 
 ```bash
-STRATA_API_KEY=<key> ./profiles/install_omp_profile.sh install   # 備份現有 -> models.yml.bak，權限 0600
-./profiles/install_omp_profile.sh restore                        # 還原備份
+# 一次設定金鑰（未版控、0600），之後直接 install 就能用
+printf 'STRATA_API_KEY=<key>\n' > profiles/.env && chmod 600 profiles/.env
+
+./profiles/install_omp_profile.sh install    # 備份現有 -> models.yml.bak，權限 0600
+./profiles/install_omp_profile.sh restore    # 還原備份
 ```
 
-**金鑰不進版控**：repo 是 public，profile 裡只放 `REPLACE_WITH_STRATA_API_KEY` 佔位符，安裝時由 `STRATA_API_KEY` 注入；沒給就直接中止，避免裝出一份「看起來正常、其實 401」的設定。
+**金鑰不進版控**：repo 是 public，profile 裡只放 `REPLACE_WITH_STRATA_API_KEY` 佔位符。安裝時依序取 `$STRATA_API_KEY`（環境變數優先）→ `profiles/.env`，兩者都沒有才中止，避免裝出一份「看起來正常、其實 401」的設定。`.env` 只做逐行 `KEY=VALUE` 解析、不 `source`，所以裡面有別的東西也不會被執行。
 
 ## 換模型前先估 VRAM
 

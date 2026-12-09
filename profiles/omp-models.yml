@@ -6,7 +6,7 @@
 #   ./profiles/install_omp_profile.sh restore
 #
 # 敏感資訊規則：此檔進 public repo，**不可**寫入真實金鑰。
-# 金鑰一律用 REPLACE_WITH_STRATA_API_KEY 佔位，由安裝腳本從環境變數注入。
+# 金鑰一律寫成佔位符，由安裝腳本從環境變數或 profiles/.env 注入。
 #
 # categories 只是註解，不是 omp 欄位：
 #   local-*   本機服務（kev / strata / inkling MLX）

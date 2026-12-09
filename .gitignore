@@ -15,3 +15,6 @@ bench-snake/
 __pycache__/
 .venv/
 tunnel.log
+
+# 本機憑證，永不進版控
+profiles/.env
