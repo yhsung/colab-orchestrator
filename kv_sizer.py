@@ -172,12 +172,16 @@ def report(arch: dict, ctx: int, weight_bits: float, headroom: float) -> None:
     if a["moe"]:
         l4_usable = GPUS[0][1]
         kv_cheap = gib(kv_bytes(a, ctx, KV_BITS["seal2"]))
-        kv_selected = gib(kv_bytes(a, ctx, KV_BITS["fp16"]))
-        if w + kv_selected + headroom <= l4_usable:
+        kv_fp16 = gib(kv_bytes(a, ctx, KV_BITS["fp16"]))
+        if w + kv_fp16 + headroom <= l4_usable:
             print(f"\n  MoE 小卡模式（L4）：不需要 spill，權重與 fp16 KV 都放得進 22 GiB")
-        elif kv_cheap <= 3.0 and w <= 40:
+        elif w + kv_cheap + headroom <= l4_usable:
+            print(f"\n  MoE 小卡模式（L4）：權重放得下，但 KV 需降到 int4/seal2"
+                  f"（fp16 KV {kv_fp16:.1f} GiB 會超預算）")
+        elif w <= 40 and kv_cheap <= 3.0:
             spill = w + kv_cheap + headroom - l4_usable
-            print(f"\n  MoE 小卡模式（L4）：可以，需把約 {spill:.1f} GiB 專家放 host RAM（速度受 PCIe 限制）")
+            print(f"\n  MoE 小卡模式（L4）：可以，需把約 {spill:.1f} GiB 專家放 host RAM"
+                  f"（速度受 PCIe 限制）")
             print(f"    {ctx//1024}K/seal2 的 KV 僅 {kv_cheap:.1f} GiB，權重 {w:.1f} GiB 才是主因")
         else:
             print(f"\n  MoE 小卡模式（L4）：不建議（權重 {w:.1f} GiB 或 KV 過大，spill 後會嚴重變慢）")

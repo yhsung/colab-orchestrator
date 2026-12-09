@@ -36,9 +36,10 @@
 | GPU | 顯存 / RAM | 消耗速率 (CU/hr) | 推薦模型 Tag & 設定 | 狀態與實測效能 |
 | :--- | :--- | :--- | :--- | :--- |
 | **A100-40GB** | 40 GB HBM2e / ~83 GiB | ~9.59 | 歷史測試為 `Q4_K`、MTP `n-max 3`、`-c 65536 -np 1 -fa on --jinja` | 歷史測試已驗證：`24.3 / 40.0 GB` VRAM、預填 1,309 tok/s、解碼 114 tok/s、平均接受長度 2.57。保留 n-max 3 預設；若改為多 slot，先用 `MTP_N_MAX=1` 或停用 MTP，並參考 [llama.cpp#33673](https://github.com/ggml-org/llama.cpp/issues/33673)。 |
-| **A100-80GB** | 80 GB HBM2e / ~83 GiB | ~5.4–10.6 | `ggml-org/Qwen4-35B-A3B-GGUF:Q8_0`、`-c 131072` | 規劃配置（依 `nvidia-smi` 顯存判斷切換，尚未於 80 GB 機型實測）。 |
+| **A100-80GB** | 80 GB HBM2e / ~83 GiB | ~13.10（由總費率推得） | `ggml-org/Qwen4-35B-A3B-GGUF:Q8_0`、`-c 131072` | 規劃配置（依 `nvidia-smi` 顯存判斷切換，尚未於 80 GB 機型實測）。2026-12-09 實測 `--high-mem` 可配到，Shape 顯示 High-RAM。 |
+| **G4（RTX PRO 6000）** | 96 GB / 176 GiB | 公開約 8.9–10.05 | 尚未定案；可走 Seppia（SM120） | **本帳號連續兩次 `HTTP 503`**，公開資料顯示 2026-08 起僅 Pro+ 可選。不可視為隨時可得。 |
 | **L4-24GB** | 24 GB GDDR6 / ~52 GiB | ~2.33 | llama.cpp `UD-IQ4_XS`、`-c 65536 -ctk q8_0 -ctv q8_0`、`ENABLE_MTP=0` | **尚未實機驗證**（若 OOM 退回 `-c 32768 --no-mmproj` 或 `-fit on`）。 |
-| **L4-24GB (Seppia)** | 24 GB GDDR6 / SM89 | ~2.33 | Seppia v0.5.0、UD-IQ4_XS、DFlash2、`seal2`、預設 `--ctx 524288 --vram-budget 22gb`；262K fallback `20gb` | 已在 Colab 實機驗證：512K ready 54.2s、peak 21624MiB；262K peak 20542MiB、TTFT 0.540s、decode 83.4 tok/s、accept 2.10/rnd；OMP tunnel 通過。 |
+| **L4-24GB (Seppia)** | 24 GB GDDR6 / SM89 | ~2.73（實測） | Seppia v0.5.0、UD-IQ4_XS、DFlash2、`seal2`、預設 `--ctx 524288 --vram-budget 22gb`；262K fallback `20gb` | 已在 Colab 實機驗證：512K ready 54.2s、peak 21624MiB；262K peak 20542MiB、TTFT 0.540s、decode 83.4 tok/s、accept 2.10/rnd；OMP tunnel 通過。 |
 
 ### 2.4 Seppia Colab 配置
 - 固定採用 Seppia `v0.5.0` Linux x86_64 release；下載資產 SHA-256 為 `3106eb3d02ef6186514647e54aad433bde6ea62e775c91cc942f02b8b882d8a1`。
@@ -54,6 +55,58 @@
 - 啟用 lazy PLE 後，**第一筆請求**會觸發 mmap 分頁與 CUDA graph 冷載入（實測 `35 tokens` prompt 耗時 ~90s、`0.89 tok/s`），第二筆起立即跳升至 ~114 tok/s。
 - 每次部署驗收時**必須先送出至少一筆實測／預熱請求**，再交付給使用者手動使用。
 
+### 2.6 模型 × context × KV → Colab GPU 估算（`kv_sizer.py`）
+
+換模型（Inkling-2-Mini、gemma-4-26B-A4B 等）時，**先估再開機**，不要憑參數量猜。
+
+```bash
+./kv_sizer.py google/gemma-4-26B-A4B-it --ctx 131072 --weight-bits 4.5
+./kv_sizer.py --all          # Qwen4-35B-A3B / gemma-4-26B-A4B / Inkling-2-Mini
+```
+
+工具直接向 HF 取 `config.json` 與參數總量，輸出三件事：KV 成長率、各 context × KV 格式的 KV 大小、以及每種組合可容納的 GPU。
+
+**KV 只算「會保存歷史」的層。** 用 `num_hidden_layers` 全下去算會高估 2～6 倍：
+
+| 層型 | 行為 | 計算 |
+| :--- | :--- | :--- |
+| `full_attention` | 每 token 成長 | `2(K+V) × kv_heads × head_dim × bytes × 層數 × ctx` |
+| `sliding_attention` | 成長到 window 封頂 | 同上但 `min(ctx, window)` |
+| `linear_attention` / SSM | 固定遞迴狀態 | 不隨 ctx 成長（工具未計，屬已知低估） |
+
+**已驗證的三個基準模型**（權重位元與實測一致）：
+
+| 模型 | 層型分布 | KV 成長率 | 權重 | 128K KV | 最大 ctx |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| `Qwen/Qwen4-35B-A3B` | 10 full / 30 linear | 20 KB/tok | 29.8 GiB @4.5b | fp16 2.5 / fp8 1.3 GiB | 1,048,576 |
+| `google/gemma-4-26B-A4B-it` | 5 full / 25 sliding(1024) | 40 KB/tok | 13.5 GiB @4.5b | fp16 5.0 / fp8 2.5 GiB | 262,144 |
+| `thinkingmachines/Inkling-2-Mini` | 4 full / 20 sliding(1024) | 16 KB/tok | 24.6 GiB @8b | fp16 2.0 / fp8 1.0 GiB | 1,048,576 |
+
+**GPU 選擇規則**（可用 VRAM 扣掉 1.5 GiB headroom 再比）：
+
+1. **權重 + KV + 1.5 GiB ≤ 22 GiB** → L4（2.73 CU/hr，最划算）。
+2. **裝不下但屬 MoE** → L4 仍可用，把專家 spill 到 host RAM；代價是每 token 走 PCIe。Qwen4 512K/seal2 實測 peak 21.08 GiB、decode 83.4 tok/s。
+3. **要 fp16 KV 且總量 22–39 GiB** → A100-40（9.59 CU/hr），但 SM80 只能走 llama.cpp。
+4. **要 fp16 KV 且超過 39 GiB** → A100-80（13.10 CU/hr，llama.cpp）或 G4（95 GiB，Seppia 可用）。
+5. **G4 相容性注意**：SM120、Seppia 支援，但本帳號連續兩次 `HTTP 503`，公開資料顯示 2026-08 起僅 Pro+ 可選；不可視為隨時可得。
+
+**與 KV 精度無關的成本**：MoE 的權重遠大於 KV。Qwen4 在 512K 時 KV（seal2）只佔 1.6 GiB，權重卻要 29.8 GiB——先看權重，再談 KV。
+
+### 2.7 KV 精度：fp16 vs fp8 該怎麼選
+
+| 格式 | 每元素 | 512K KV（Qwen4） | 品質 |
+| :--- | ---: | ---: | :--- |
+| `fp16`/`bf16` | 2 B | 10.0 GiB | 基準，無數化誤差 |
+| `fp8`（q8_0） | 1 B | 5.0 GiB | 一般視為接近無損；長 context 下才有可測差異 |
+| `int4`（q4_0） | 0.5 B | 2.5 GiB | 有可測退化，需 needle 測試驗證 |
+| `seal2` | ~2.5 bit | 1.6 GiB | 記憶體吃緊時的保命選項，非預設 |
+
+選擇順序：**能放 fp16 就用 fp16；放不下就 fp8；只有被 VRAM 逼到才降到 int4/seal2。** 具體判準是「在目標 context 下留 ≥1.5 GiB headroom 的最高精度」。
+
+- **K 比 V 敏感**：K 直接進 softmax logits，量化誤差會放大到注意力權重。能分開設定時（llama.cpp `-ctk` / `-ctv`）優先保 K。
+- **退化隨 context 放大**：短 prompt 幾乎測不出差異，長 context 的檢索任務才會現形。降到 int4 以下時必須做 needle-in-haystack 再上線。
+- **降 KV 精度比降權重精度安全**：權重量化是全域影響，KV 量化只影響注意力聚合。
+
 ---
 
 ## 3. 防 Colab 閒置回收（Keepalive）與 Detached 執行規範
@@ -62,11 +115,20 @@
    - `llama-server`、`cloudflared` 等以 `start_new_session=True` 脫離啟動的 OS 程序，不會更新 Jupyter kernel 的活動狀態。
    - **實測結果**：Jupyter kernel 呈現 `IDLE` 約 **20 分鐘**後，Colab 會直接回收整台 VM（`trycloudflare` 回傳 HTTP `530`，`colab sessions` 歸零）。
 2. **必須啟用本機心跳腳本 `keepalive.sh`**：
-   - 每 4 分鐘（`INTERVAL_SEC=240`）透過 `colab exec -s qwen4 --timeout 30` 執行輕量 `print("keepalive")` 以維持 kernel 活動。
-   - **安全上限硬性規定**：預設 **`MAX_MINUTES=60`（最多 1 小時）**，避免遺忘停機導致整晚燒毀 Compute Units；當 `colab stop -s qwen4` 或 VM 消失導致連續 3 次失敗時自動退出。
+   - 每 3 分鐘（`INTERVAL_SEC=180`）透過 `colab exec -f .keepalive_probe.py --timeout 20` 執行輕量 `print("keepalive")` 以維持 kernel 活動。
+   - **每次 ping 都套硬性超時**（`PING_TIMEOUT=45`，以 `perl -e 'alarm shift; exec @ARGV'` 實作）。`colab exec` 自己的 `--timeout` 不一定會砍掉卡住的請求，沒有外層 alarm 時心跳會永久停在那一行。
+   - **安全上限硬性規定**：預設 **`MAX_MINUTES=60`（最多 1 小時）**，避免遺忘停機導致整晚燒毀 Compute Units；連續 `FAIL_LIMIT=5` 次失敗（或 VM 已 `colab stop`）時自動退出。
    - 啟動範例：`nohup bash /Volumes/Samsung970EVOPlus/dev-projects/qwen4-colab/keepalive.sh >/dev/null 2>&1 &`
 3. **禁止阻塞 `colab exec`**：
    - 所有安裝、模型下載、推論伺服器與隧道啟動，一律使用 `subprocess.Popen(..., start_new_session=True)` 寫入獨立 `.log` 與 `.pid` 檔，以短命令或定時器查看進度，避免 WebSocket 斷線卡死。
+   - **遠端 kernel 是單執行緒**：只要有一個 cell 在跑長迴圈，後續所有 `colab exec` 全部排在它後面，看起來就像「WebSocket 卡住」。這是本專案實際踩過的坑——`watch_setup.py` 的 45 分鐘等待迴圈把整個 kernel 佔死，連 keepalive 都被拖住。**永遠不要在 `exec` 裡寫等待迴圈**，要等待就等「狀態檔」。
+4. **開機階段用 SSH 當控制通道**：
+   - `colab exec` 走 Jupyter WebSocket，容易卡；`ssh colab-qwen4 '<cmd>'` 單發命令穩定得多，且不受 kernel 忙碌影響。
+   - 但 Colab 每個 runtime **只允許 1 條並行 SSH**：`tunnel.sh` 啟動後 SSH 槽被佔用，之後的維運就只剩 `colab exec`（配硬性超時）。因此順序固定為 **SSH 完成 setup / 啟動 / 等到 ready → 最後才開 tunnel**。
+   - 遇到 `HTTP 429 another colab ssh is connected` 時，先確認沒有殘留的探測連線，等待數十秒再重試；不要立刻改用 Quick Tunnel。
+5. **完成訊號只認狀態檔與 HTTP，不認 PID**：
+   - `os.kill(pid, 0)` 對殭屍程序仍會成功，用「PID 還活著」判斷 setup 是否結束會誤判。改為讓任務收尾時寫 `/content/setup.rc`（`echo $? >`），等待端只等該檔出現。
+   - 服務是否可用一律以外部行為判定：`curl 127.0.0.1:8097/v1/models` 回 `200`，以及 `omp -p ...` 真的回得出答案。程序在不在只是輔助資訊。
 
 ---
 
