@@ -12,8 +12,11 @@
   - `start_llama_qwen4.sh`：讀取環境變數或暫存憑證檔（隨讀隨刪），直接由 Colab VM 下載指定 GGUF 至 `/content/llama_cache` 並啟動 `llama-server`（監聽 `127.0.0.1:30000`）。
   - `setup_seppia_qwen4.sh`：下載固定版 Seppia v0.5.0 Linux x86_64 release，核對 SHA-256，檢查 SM86/SM89/SM120 與 NVIDIA driver，再直接下載 UD-IQ4_XS 兩個 shards 和 DFlash2 checkpoint。
   - `start_seppia_qwen4.sh`：解析下載後的兩個 GGUF shard 路徑，預設以 `seal2`、512K、22gb budget 啟動 Seppia；可設 `CTX_SIZE=262144 VRAM_BUDGET=20gb` 使用保守 fallback；stdout/stderr 寫入 `/content/seppia-server.log`、PID 寫入 `/content/seppia-server.pid`。
-  - `tunnel.sh`：本機 SSH 壓縮端口轉發腳本（`ssh -C -N -L 127.0.0.1:8097:127.0.0.1:30000 -o ExitOnForwardFailure=yes colab-qwen4`）。
-  - `keepalive.sh`：本機 Colab Jupyter kernel 心跳防回收腳本（預設每 `240s` ping 一次、實測 VM 使用時已設 `MAX_MINUTES=240`；連續失敗 3 次自動退出）。
+  - `setup_seppia_inkling.sh`：安裝同一版 Seppia 並下載 `thinkingmachines/Inkling-2-Mini`（20.2 GB safetensors），完成時寫 `/content/inkling-setup.rc`。
+  - `start_seppia_inkling.sh`：以 `kv=seal2,dense=int8`、預設 512K 啟動 Inkling（監聽 `127.0.0.1:30001`）；`DRAFTER=hybrid CTX_SIZE=1048576` 可切 1M + Hybrid DSpark。
+  - `switch_model.sh`：**單卡輪替入口**（`./switch_model.sh qwen4|inkling`），停掉現有伺服器、啟動另一模型並等到 `/v1/models` 回 200。
+  - `tunnel.sh`：本機 SSH 壓縮端口轉發腳本，一條 SSH 同時轉發 `8097→30000`（Qwen4）與 `8098→30001`（Inkling）。
+  - `keepalive.sh`：本機 Colab Jupyter kernel 心跳防回收腳本（預設每 `180s` ping 一次、`MAX_MINUTES=60`；每次 ping 套 `PING_TIMEOUT=45` 硬性 alarm，連續失敗 5 次自動退出）。
 
 ---
 
@@ -22,6 +25,11 @@
 ### 2.1 Colab 機型配額與可用性觀察
 - **`H100`（80 GB）**：此帳號無 H100 配額／權限（`Backend rejected accelerator 'H100'`），不要直接排入主路徑。
 - **`G4`（RTX PRO 6000 96 GB）、`A100`（40/80 GB）、`L4`（24 GB）**：受限於區域庫存與時段，建機時可能回傳 `HTTP 503 Service Unavailable`。開機失敗應保留乾淨狀態（確認 `colab usage` 為 `0.00/hr`）再切換備案。
+- **實測並行上限（2026-12-09）**：此帳號可同時持有 **2 台 VM**，但 **`L4` 只准一台**。
+  - 已有 L4 在跑時再 `colab new --gpu L4`，連 5 次（跨 4 分鐘、15–75 秒間隔）都回 `Allocation refused (precondition failed)`。
+  - 同一時段 `colab new --gpu T4` 一次就 `Session READY`，所以「帳號只能一台 VM」不成立，限制在加速器層級。
+  - 錯誤碼語意不同：`HTTP 412`（Allocation refused）= 併發數或該 runtime 容量；`HTTP 400`（Backend rejected accelerator）= 無權限，重試無用；`HTTP 503` = 當下沒有空機。
+  - **結論：不要設計「兩台 L4 並行」的流程**，一律走單卡輪替（見 2.8）。
 
 ### 2.2 推論引擎選型原則
 - **Seppia v0.5.0 是 L4/G4 路線可選引擎**：
@@ -40,6 +48,7 @@
 | **G4（RTX PRO 6000）** | 96 GB / 176 GiB | 公開約 8.9–10.05 | 尚未定案；可走 Seppia（SM120） | **本帳號連續兩次 `HTTP 503`**，公開資料顯示 2026-08 起僅 Pro+ 可選。不可視為隨時可得。 |
 | **L4-24GB** | 24 GB GDDR6 / ~52 GiB | ~2.33 | llama.cpp `UD-IQ4_XS`、`-c 65536 -ctk q8_0 -ctv q8_0`、`ENABLE_MTP=0` | **尚未實機驗證**（若 OOM 退回 `-c 32768 --no-mmproj` 或 `-fit on`）。 |
 | **L4-24GB (Seppia)** | 24 GB GDDR6 / SM89 | ~2.73（實測） | Seppia v0.5.0、UD-IQ4_XS、DFlash2、`seal2`、預設 `--ctx 524288 --vram-budget 22gb`；262K fallback `20gb` | 已在 Colab 實機驗證：512K ready 54.2s、peak 21624MiB；262K peak 20542MiB、TTFT 0.540s、decode 83.4 tok/s、accept 2.10/rnd；OMP tunnel 通過。 |
+| **L4-24GB (Seppia + Inkling)** | 同上（單卡輪替） | ~2.73（實測） | Inkling-2-Mini safetensors、`--drafter none --quant kv=seal2,dense=int8 --ctx 524288` | 2026-12-09 實測：ready 36.3s、peak 19808MiB、parking 13.3GB、`max_model_len` 524288、omp E2E 23.7s。與 Qwen4 共用同一台 L4，以 `switch_model.sh` 輪替。 |
 
 ### 2.4 Seppia Colab 配置
 - 固定採用 Seppia `v0.5.0` Linux x86_64 release；下載資產 SHA-256 為 `3106eb3d02ef6186514647e54aad433bde6ea62e775c91cc942f02b8b882d8a1`。
@@ -107,6 +116,37 @@
 - **退化隨 context 放大**：短 prompt 幾乎測不出差異，長 context 的檢索任務才會現形。降到 int4 以下時必須做 needle-in-haystack 再上線。
 - **降 KV 精度比降權重精度安全**：權重量化是全域影響，KV 量化只影響注意力聚合。
 
+### 2.8 單卡輪替：一台 L4 依需求換模型
+
+**為什麼不開兩台**：`L4` 每帳號只准一台（2.1），而 Qwen4（21.5 GiB）與 Inkling（19.8 GiB）加起來超過 24 GB，同一張卡也放不下。所以並行在硬體與配額兩層都不成立。
+
+**做法**：同一台 L4、同一份 `/content`，兩個模型的權重都留在磁碟（Qwen4 31 GB + Inkling 20.2 GB ≈ 51 GB，`/content` 有 236 GB），切換只換伺服器程序。
+
+```bash
+./switch_model.sh inkling     # -> http://127.0.0.1:8098/v1
+./switch_model.sh qwen4       # -> http://127.0.0.1:8097/v1
+```
+
+- 切換成本是**啟動時間**，不是下載時間：Qwen4 ready 65.3 s、Inkling ready 36.3 s（實測）。
+- 兩個模型**監聽不同埠**（30000 / 30001），`tunnel.sh` 用同一條 SSH 同時轉發兩者。沒在跑的那個埠會 `connection refused`，這是正常的，不是故障。
+- 每次開新 session 都要重跑兩支 setup 腳本（`/content` 隨 stop 消失）：Qwen4 約 3 分鐘、Inkling 約 1 分鐘（GCP 直拉實測）。
+
+**Inkling-2-Mini 實測（2026-12-09，L4）**：
+
+| 項目 | 值 |
+| :--- | :--- |
+| 啟動指令 | `--drafter none --quant kv=seal2,dense=int8 --ctx 524288` |
+| ready | 36.3 s |
+| VRAM | 19,808 MiB / 23,034 MiB |
+| 權重 parking | 13.3 GB |
+| model id | `thinkingmachines/Inkling-2-Mini` |
+| `/v1/models` | `max_model_len: 524288` |
+| omp E2E | `INKLING_COLAB_OK`、17 × 23 = 391、23.7 s（含推理） |
+
+官方對照值：512K 純解碼 19.5 GiB、1M + Hybrid DSpark 22.4 GiB（後者尚未實測，指令為 `DRAFTER=hybrid CTX_SIZE=1048576`）。
+
+**注意**：Inkling 是 reasoning model，`max_tokens` 太小（例如 128）會全部用在 `reasoning_content`，`content` 會是空的——不是伺服器壞了。
+
 ---
 
 ## 3. 防 Colab 閒置回收（Keepalive）與 Detached 執行規範
@@ -114,6 +154,7 @@
 1. **Detached 背景程序不會阻止 Colab 回收 VM**：
    - `llama-server`、`cloudflared` 等以 `start_new_session=True` 脫離啟動的 OS 程序，不會更新 Jupyter kernel 的活動狀態。
    - **實測結果**：Jupyter kernel 呈現 `IDLE` 約 **20 分鐘**後，Colab 會直接回收整台 VM（`trycloudflare` 回傳 HTTP `530`，`colab sessions` 歸零）。
+   - **但 2026-12-09 觀察到反例**：keepalive 在 08:56 達上限退出後，VM 仍存活到 11:56（逾 3 小時），期間 kernel 完全閒置、`usage` 持續以 2.73 CU/hr 計費，`/v1/models` 仍回 200。當時有一條 SSH 隧道掛著。所以「20 分鐘必回收」不是通則，**但也不要靠它**——照樣開 keepalive，因為回收一旦發生就是整台消失。
 2. **必須啟用本機心跳腳本 `keepalive.sh`**：
    - 每 3 分鐘（`INTERVAL_SEC=180`）透過 `colab exec -f .keepalive_probe.py --timeout 20` 執行輕量 `print("keepalive")` 以維持 kernel 活動。
    - **每次 ping 都套硬性超時**（`PING_TIMEOUT=45`，以 `perl -e 'alarm shift; exec @ARGV'` 實作）。`colab exec` 自己的 `--timeout` 不一定會砍掉卡住的請求，沒有外層 alarm 時心跳會永久停在那一行。
@@ -135,7 +176,8 @@
 ## 4. 網路隧道策略（SSH 優先、嚴禁依賴免費 Quick Tunnel）
 
 1. **首選：比照 `colab-comfyui-deployer` 使用 SSH `-C -L` 壓縮本地轉發**：
-   - 使用 `/Users/yhsung/.agents/skills/colab-comfyui-deployer/scripts/setup_ssh_config.sh --session qwen4 --port 8097 --remote-port 30000` 寫入 `~/.ssh/config`（`Host colab-qwen4`，共用 `~/.ssh/colab_ed25519`），並透過 `./tunnel.sh` 將遠端 `127.0.0.1:30000` 轉發至本機 `127.0.0.1:8097`。
+   - 使用 `/Users/yhsung/.agents/skills/colab-comfyui-deployer/scripts/setup_ssh_config.sh --session qwen4 --port 8097 --remote-port 30000` 寫入 `~/.ssh/config`（`Host colab-qwen4`，共用 `~/.ssh/colab_ed25519`），並透過 `./tunnel.sh` 用**同一條 SSH 同時轉發** 遠端 `30000 → 本機 8097`（Qwen4）與 `30001 → 本機 8098`（Inkling）。
+   - **macOS 沒有 `setsid`**：`nohup ./tunnel.sh &` 會在啟動它的 shell 結束時一起被收掉（日誌空白、`lsof` 看不到 `8097`）。要脫離請用 `python3 -c 'import subprocess; subprocess.Popen(["/bin/bash","tunnel.sh"], start_new_session=True, stdout=open("tunnel.log","ab"), stderr=subprocess.STDOUT)'`。
    - **開機後先單測 SSH 權限**：執行 `/Users/yhsung/.local/bin/colab ssh -s qwen4 -- echo ok`。
    - **單連線限制**：Colab 同一運行時通常限制最多 **1 條**並發 SSH 連線（開第二條會回 HTTP `429`）；唯一的 SSH 連線專留給 `./tunnel.sh`，遠端維運與檢查一律走 `colab exec -s qwen4`。
 2. **已知坑：`colab ssh` 可能遇到 `HTTP 403 Forbidden`**：
@@ -172,13 +214,44 @@
           supportsTools: true
   ```
 
+- **單卡輪替需要兩組 provider**，分別指向兩個埠。`id` 必須與該模型伺服器 `/v1/models` 回的 `id` 一致，否則 omp 會找不到模型：
+  ```yaml
+    qwen4-colab:                          # 8097 -> 遠端 30000
+      baseUrl: http://127.0.0.1:8097/v1
+      api: openai-completions
+      auth: none
+      models:
+        - id: Qwen/Qwen4-35B-A3B
+          name: Qwen4-35B-A3B (Seppia Colab L4)
+          input: [text]
+          contextWindow: 524288           # 實測 max_model_len
+          maxTokens: 32768
+          reasoning: true
+          supportsTools: true
+    inkling-colab:                        # 8098 -> 遠端 30001
+      baseUrl: http://127.0.0.1:8098/v1
+      api: openai-completions
+      auth: none
+      models:
+        - id: thinkingmachines/Inkling-2-Mini
+          name: Inkling-2-Mini (Seppia Colab L4)
+          input: [text]
+          contextWindow: 524288
+          maxTokens: 32768
+          reasoning: true
+          supportsTools: true
+  ```
+- 沒在服務的那一組 provider，呼叫時會 `connection refused`（該埠沒有伺服器）。這是輪替的正常狀態，不是設定錯誤。
+
 ### 5.2 端到端驗收清單
 1. 本機檢查 `GET /v1/models` 回傳 `200` 且包含 `Qwen/Qwen4-35B-A3B`（若啟用 `--api-key`，未帶金鑰須回 `401`）。
 2. 送出測試請求驗證 `reasoning_content` 與最終 `content` 正確分離，同時完成冷啟動預熱。
 3. 執行 `omp` 非互動端對端測試確認整合無誤：
    ```bash
    omp -p --no-session --model qwen4-colab/Qwen/Qwen4-35B-A3B "Reply with QWEN4_COLAB_OK and the result of 17 * 23."
+   omp -p --no-session --model inkling-colab/thinkingmachines/Inkling-2-Mini "Reply with INKLING_COLAB_OK and the result of 17 * 23."
    ```
+4. 輪替後只驗「當前模型」那一組：`./switch_model.sh inkling` 成功時會自己印出 8098 的 `/v1/models`；另一埠 `connection refused` 屬正常。
 
 ### 5.3 憑證零留存與停機止費
 - **憑證衛生**：`HF_TOKEN` 與 `LLAMA_API_KEY` **嚴禁硬編碼**於專案腳本或文件中；應寫入權限 `0600` 的遠端 `/tmp/.hf_token`／`/tmp/.llama_api_key`，由 `start_llama_qwen4.sh` 讀入環境後立刻 `rm -f` 刪除。
