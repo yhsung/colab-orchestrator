@@ -1,0 +1,130 @@
+# colab-orchestrator
+
+在 Google Colab 的**一台 L4（24 GB）**上跑大型 MoE 模型，並透過 SSH 隧道接到本機的 [`omp`](https://github.com/yhsung)（oh-my-pi）。
+
+目前支援兩個模型，以**單卡輪替**共用同一張卡：
+
+| 模型 | 引擎 / 量化 | Context | 實測 VRAM | 本機埠 |
+| :--- | :--- | ---: | ---: | ---: |
+| `Qwen/Qwen4-35B-A3B` | Seppia v0.5.0、UD-IQ4_XS、DFlash2、`seal2` | 524,288 | 21,624 MiB | 8097 |
+| `thinkingmachines/Inkling-2-Mini` | Seppia v0.5.0、safetensors、`dense=int8`、`seal2` | 524,288 | 19,808 MiB | 8098 |
+
+## 為什麼是「輪替」而不是「兩台」
+
+- 這個帳號**可以同時持有 2 台 VM**，但 **L4 每帳號只准一台**：已有 L4 時再 `colab new --gpu L4` 會連回 `Allocation refused (precondition failed)`；同一時段 `--gpu T4` 卻一次就配置成功，所以限制在加速器層級。
+- 兩個模型加起來 41 GiB，24 GB 一張卡也放不下。
+
+所以設計成：**同一台 VM、兩份權重都留在 `/content`**，切換只換伺服器程序（Qwen4 ready 65 s、Inkling ready 36 s），不重下權重。
+
+## 檔案
+
+| 檔案 | 用途 |
+| :--- | :--- |
+| `setup_seppia_qwen4.sh` | 裝 Seppia v0.5.0（驗 SHA-256、SM86/89/120、driver ≥ 525）＋下載 Qwen4 UD-IQ4_XS 與 DFlash2 |
+| `start_seppia_qwen4.sh` | 啟動 Qwen4（512K、`seal2`、`--vram-budget 22gb`），監聽 `127.0.0.1:30000` |
+| `setup_seppia_inkling.sh` | 裝同一版 Seppia ＋下載 Inkling-2-Mini（20.2 GB），完成寫 `/content/inkling-setup.rc` |
+| `start_seppia_inkling.sh` | 啟動 Inkling（`kv=seal2,dense=int8`、512K），監聽 `127.0.0.1:30001` |
+| `switch_model.sh` | **輪替入口**：`./switch_model.sh qwen4\|inkling` |
+| `tunnel.sh` | 一條 SSH 同時轉發 `8097→30000`、`8098→30001` |
+| `keepalive.sh` | 本機心跳，防止 Colab 回收閒置 VM（硬性 timeout，避免卡死） |
+| `kv_sizer.py` | 換模型前先估 VRAM：依層型、context、KV 格式推算可容納的 GPU |
+| `setup_llama_qwen4.sh` / `start_llama_qwen4.sh` | A100（SM80，Seppia 不支援）的 llama.cpp 備援路線 |
+| `tests/` | Seppia 安裝與啟動的契約測試 |
+| `reports/` | 實測報告 |
+
+## 快速開始
+
+```bash
+# 1) 開一台 L4（session 名稱沿用 qwen4；它就是那唯一的 L4 槽）
+colab new -s qwen4 --gpu L4
+
+# 2) 在 VM 上裝引擎與權重（兩支都跑一次，之後可自由輪替）
+#    透過 colab exec 以 detached 方式執行，完成看 /content/*-setup.rc
+bash setup_seppia_qwen4.sh
+bash setup_seppia_inkling.sh
+
+# 3) 本機開隧道（macOS 沒有 setsid，用 python 脫離才不會被 shell 收掉）
+python3 -c 'import subprocess; subprocess.Popen(["/bin/bash","tunnel.sh"], start_new_session=True,
+  stdout=open("tunnel.log","ab"), stderr=subprocess.STDOUT)'
+
+# 4) 選一個模型
+./switch_model.sh inkling      # -> http://127.0.0.1:8098/v1
+./switch_model.sh qwen4        # -> http://127.0.0.1:8097/v1
+```
+
+`switch_model.sh` 會停掉現有 `seppia serve`、啟動目標模型，並**只以 `/v1/models` 回 200 判定成功**（`colab exec` 偶發斷線時那段其實沒執行，所以內建 3 次重試）。
+
+## 接到 omp
+
+`~/.omp/agent/models.yml`（目錄是單數 `agent`），兩組 provider 指向各自的埠：
+
+```yaml
+  qwen4-colab:
+    baseUrl: http://127.0.0.1:8097/v1
+    api: openai-completions
+    auth: none
+    models:
+      - id: Qwen/Qwen4-35B-A3B
+        name: Qwen4-35B-A3B (Seppia Colab L4)
+        input: [text]
+        contextWindow: 524288
+        maxTokens: 32768
+        reasoning: true
+        supportsTools: true
+
+  inkling-colab:
+    baseUrl: http://127.0.0.1:8098/v1
+    api: openai-completions
+    auth: none
+    models:
+      - id: thinkingmachines/Inkling-2-Mini
+        name: Inkling-2-Mini (Seppia Colab L4)
+        input: [text]
+        contextWindow: 524288
+        maxTokens: 8192          # 推理模型，避免單題燒掉數萬 token
+        reasoning: true
+        supportsTools: true
+        thinking:
+          mode: effort
+          efforts: [low, high]
+          defaultLevel: low
+```
+
+`id` 必須與該模型伺服器 `/v1/models` 回傳的 `id` 一致。沒在服務的那一組呼叫時會 `connection refused`，這是輪替的正常狀態。
+
+```bash
+omp -p --no-session --model qwen4-colab/Qwen/Qwen4-35B-A3B "Reply with QWEN4_COLAB_OK and 17 * 23."
+omp -p --no-session --model inkling-colab/thinkingmachines/Inkling-2-Mini "Reply with INKLING_COLAB_OK and 17 * 23."
+```
+
+## 換模型前先估 VRAM
+
+```bash
+./kv_sizer.py google/gemma-4-26B-A4B-it --ctx 131072 --weight-bits 4.5
+./kv_sizer.py --all          # Qwen4 / gemma-4-26B-A4B / Inkling-2-Mini
+```
+
+關鍵觀念：**KV 只長在「會保存歷史」的層上**。用 `num_hidden_layers` 全下去算會高估 2–6 倍——Qwen4 是 40 層裡只有 10 層 full attention（20 KB/token），其餘是固定狀態的 linear attention。
+
+## 成本與收尾
+
+- L4 實測 **2.73 CU/hr**；A100-40 9.59、A100-80（High-RAM）約 13.10。
+- **Detached 背景程序不算 kernel 活動**，所以要靠 `keepalive.sh`；但 `colab exec` 的 `--timeout` 不一定砍得掉卡住的請求，每次 ping 都套硬性 alarm。
+- 用完務必停機並確認歸零：
+
+```bash
+kill $(pgrep -f keepalive.sh) $(pgrep -f '8097:127.0.0.1:30000')
+colab stop -s qwen4
+colab usage      # 應為 0.00/hr、Active assignments: 0
+```
+
+`/content` 在 stop 後清空，下次開機兩份權重要重下（GCP 直拉：Qwen4 約 3 分、Inkling 約 1 分）。
+
+## 已知限制
+
+- **只有一個生成槽**：Seppia 在生成中收到新請求會回 `503 server busy`，omp 會自動重試（表現為變慢）。
+- **omp 的 prompt 很大**（實測 32,449 token），prefill 不可忽略。
+- **Inkling 是 reasoning model**：`max_tokens` 太小（如 128）會全用在 `reasoning_content`，`content` 會是空的。
+- **Seppia 只支援 SM86 / SM89 / SM120**：A100（SM80）與 T4（SM75）要走 llama.cpp，且 T4 16 GB 放不下這兩個模型。
+
+更完整的量測、配額觀察與避坑規範見 [AGENTS.md](AGENTS.md)；實測視覺化報告見 [reports/001-qwen4-colab-mapping.html](reports/001-qwen4-colab-mapping.html)。
