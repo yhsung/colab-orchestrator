@@ -1,0 +1,16 @@
+# macOS
+.DS_Store
+
+# 工具狀態，不進版控
+.opencode/
+
+# 巢狀 repo 與大型產物（各自獨立版控）
+bench-flappy-bird/
+bench-snake/
+
+# 執行期狀態，不進版控
+*.log
+*.pid
+.keepalive_probe.py
+__pycache__/
+.venv/

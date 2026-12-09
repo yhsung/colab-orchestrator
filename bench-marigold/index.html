@@ -1,0 +1,1183 @@
+<!DOCTYPE html>
+<!--
+  MARIGOLD · 瓶中海洋
+  一艘三桅帆船「Marigold」航行於橫放的透明玻璃瓶內。
+  單一 index.html：HTML + CSS + JavaScript（Three.js r160 經 CDN importmap 載入）。
+  操作：拖曳旋轉／滾輪縮放／點擊船隻查看船籍資料／右上面板調整時間、風浪、航速與視角。
+-->
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MARIGOLD · 瓶中海洋</title>
+<style>
+  :root{
+    --panel-bg: rgba(12, 24, 38, 0.72);
+    --panel-border: rgba(140, 200, 255, 0.22);
+    --text: #eaf4ff;
+    --muted: #9fb8cf;
+    --accent: #ffcf6e;
+    --accent2: #59d6c9;
+  }
+  *{ margin:0; padding:0; box-sizing:border-box; }
+  html,body{ width:100%; height:100%; overflow:hidden; background:#0a1020;
+    font-family:"PingFang TC","Microsoft JhengHei","Noto Sans TC",system-ui,sans-serif; }
+  #scene{ position:fixed; inset:0; display:block; }
+  #vignette{ position:fixed; inset:0; pointer-events:none;
+    background:radial-gradient(ellipse at 50% 42%, transparent 55%, rgba(4,8,16,0.55) 100%); }
+  .glass-panel{
+    background:var(--panel-bg); border:1px solid var(--panel-border);
+    border-radius:14px; backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px);
+    color:var(--text); box-shadow:0 8px 32px rgba(0,0,0,0.35);
+  }
+  #title{ position:fixed; top:18px; left:20px; padding:12px 18px; z-index:10; pointer-events:none; }
+  #title h1{ font-size:20px; letter-spacing:2px; color:var(--accent);
+    text-shadow:0 0 18px rgba(255,207,110,0.35); }
+  #title p{ font-size:12px; color:var(--muted); margin-top:3px; letter-spacing:1px; }
+  #controls{ position:fixed; top:18px; right:20px; width:252px; padding:14px 16px; z-index:10; font-size:12px; }
+  #controls h2{ font-size:12px; color:var(--accent2); letter-spacing:2px; margin-bottom:10px;
+    border-bottom:1px solid var(--panel-border); padding-bottom:8px; }
+  .row{ margin-bottom:10px; }
+  .row label{ display:flex; justify-content:space-between; color:var(--muted); margin-bottom:4px; }
+  .row label b{ color:var(--text); font-weight:600; }
+  input[type=range]{ width:100%; height:4px; appearance:none; background:rgba(140,200,255,0.25);
+    border-radius:2px; outline:none; cursor:pointer; }
+  input[type=range]::-webkit-slider-thumb{ appearance:none; width:14px; height:14px; border-radius:50%;
+    background:var(--accent); border:2px solid #12233a; box-shadow:0 0 8px rgba(255,207,110,0.6); }
+  .btn-row{ display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px; }
+  button{ flex:1; padding:6px 8px; font-size:12px; color:var(--text); cursor:pointer;
+    background:rgba(90,150,210,0.18); border:1px solid var(--panel-border); border-radius:8px;
+    transition:all .15s; font-family:inherit; }
+  button:hover{ background:rgba(120,190,255,0.3); }
+  button.active{ background:rgba(255,207,110,0.25); border-color:var(--accent); color:var(--accent); }
+  .toggle-line{ display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; color:var(--muted); }
+  .switch{ position:relative; width:36px; height:20px; flex:none; }
+  .switch input{ opacity:0; width:0; height:0; }
+  .slider-t{ position:absolute; inset:0; background:rgba(140,200,255,0.25); border-radius:20px;
+    cursor:pointer; transition:.2s; }
+  .slider-t:before{ content:""; position:absolute; width:14px; height:14px; left:3px; top:3px;
+    background:#cfe3f5; border-radius:50%; transition:.2s; }
+  .switch input:checked + .slider-t{ background:rgba(89,214,201,0.5); }
+  .switch input:checked + .slider-t:before{ transform:translateX(16px); background:var(--accent2); }
+  #hint{ margin-top:6px; font-size:11px; color:var(--muted); line-height:1.6; }
+  #hud{ position:fixed; left:20px; bottom:20px; padding:12px 16px; z-index:10; width:242px;
+    display:flex; gap:14px; align-items:center; }
+  #compass{ width:74px; height:74px; flex:none; position:relative; }
+  #compass svg{ width:100%; height:100%; }
+  #hud-info{ font-size:12px; line-height:1.7; }
+  #hud-info .name{ color:var(--accent); font-size:14px; letter-spacing:2px; font-weight:700; }
+  #hud-info span{ color:var(--muted); }
+  #hud-info b{ color:var(--text); font-weight:600; }
+  #bearing{ position:absolute; bottom:-2px; left:0; right:0; text-align:center; font-size:11px;
+    color:var(--accent); pointer-events:none; }
+  #info-card{ position:fixed; left:50%; top:50%; transform:translate(-50%,-50%) scale(0.92);
+    width:min(400px, 88vw); padding:22px 24px; z-index:20; opacity:0; pointer-events:none;
+    transition:all .25s ease; }
+  #info-card.show{ opacity:1; pointer-events:auto; transform:translate(-50%,-50%) scale(1); }
+  #info-card h3{ color:var(--accent); font-size:18px; letter-spacing:2px; margin-bottom:4px; }
+  #info-card .sub{ color:var(--muted); font-size:12px; margin-bottom:12px; }
+  #info-card table{ width:100%; font-size:12.5px; border-collapse:collapse; margin-bottom:12px; }
+  #info-card td{ padding:4px 2px; border-bottom:1px dashed rgba(140,200,255,0.15); }
+  #info-card td:first-child{ color:var(--muted); width:86px; }
+  #info-card .motto{ color:var(--accent2); font-size:13px; font-style:italic; margin-bottom:14px; }
+  #info-card button{ width:100%; }
+  #loading{ position:fixed; inset:0; background:#0a1020; z-index:50; display:flex;
+    align-items:center; justify-content:center; color:var(--muted); font-size:14px;
+    letter-spacing:3px; transition:opacity .6s; }
+  @media (max-width:760px){
+    #controls{ width:210px; right:10px; top:10px; }
+    #title{ left:10px; top:10px; padding:8px 12px; }
+    #hud{ left:10px; bottom:10px; }
+  }
+</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+<div id="vignette"></div>
+
+<div id="title" class="glass-panel">
+  <h1>MARIGOLD · 瓶中海洋</h1>
+  <p>三桅帆船 · 橫放玻璃瓶中的微縮海洋世界</p>
+</div>
+
+<div id="controls" class="glass-panel">
+  <h2>航海控制</h2>
+  <div class="row">
+    <label>時間 <b id="v-time">10:30</b></label>
+    <input type="range" id="s-time" min="0" max="24" step="0.1" value="10.5">
+  </div>
+  <div class="toggle-line"><span>自動時間流動</span>
+    <label class="switch"><input type="checkbox" id="t-timeauto"><span class="slider-t"></span></label>
+  </div>
+  <div class="row">
+    <label>風浪 <b id="v-wave">中浪</b></label>
+    <input type="range" id="s-wave" min="0" max="1" step="0.01" value="0.45">
+  </div>
+  <div class="row">
+    <label>航速 <b id="v-speed">8.0 節</b></label>
+    <input type="range" id="s-speed" min="0" max="2" step="0.01" value="1">
+  </div>
+  <div class="btn-row" id="cam-buttons">
+    <button data-cam="free" class="active">環繞</button>
+    <button data-cam="chase">追艦</button>
+    <button data-cam="deck">甲板</button>
+    <button data-cam="top">俯瞰</button>
+  </div>
+  <div class="toggle-line"><span>自動環繞</span>
+    <label class="switch"><input type="checkbox" id="t-rotate"><span class="slider-t"></span></label>
+  </div>
+  <div class="toggle-line"><span>魚群與氣泡</span>
+    <label class="switch"><input type="checkbox" id="t-life" checked><span class="slider-t"></span></label>
+  </div>
+  <button id="b-sound" style="width:100%; margin-top:4px;">🔇 開啟海浪聲</button>
+  <div id="hint">拖曳旋轉 · 滾輪縮放 · 點擊船隻查看船籍資料</div>
+</div>
+
+<div id="hud" class="glass-panel">
+  <div id="compass">
+    <svg viewBox="0 0 100 100">
+      <circle cx="50" cy="50" r="46" fill="rgba(10,20,34,0.6)" stroke="rgba(140,200,255,0.3)" stroke-width="2"/>
+      <circle cx="50" cy="50" r="38" fill="none" stroke="rgba(140,200,255,0.15)" stroke-width="1"/>
+      <text x="50" y="16" text-anchor="middle" fill="#ffcf6e" font-size="12" font-weight="bold">N</text>
+      <text x="50" y="92" text-anchor="middle" fill="#9fb8cf" font-size="10">S</text>
+      <text x="90" y="54" text-anchor="middle" fill="#9fb8cf" font-size="10">E</text>
+      <text x="10" y="54" text-anchor="middle" fill="#9fb8cf" font-size="10">W</text>
+      <g id="needle" style="transform-origin:50px 50px;">
+        <polygon points="50,14 45,52 55,52" fill="#ff6e6e"/>
+        <polygon points="50,86 45,52 55,52" fill="#e8f2ff"/>
+        <circle cx="50" cy="50" r="4" fill="#ffcf6e"/>
+      </g>
+    </svg>
+    <div id="bearing">000°</div>
+  </div>
+  <div id="hud-info">
+    <div class="name">MARIGOLD</div>
+    <div><span>航向</span> <b id="hud-heading">N · 000°</b></div>
+    <div><span>航速</span> <b id="hud-speed">8.0 節</b></div>
+    <div><span>海況</span> <b id="hud-sea">中浪</b></div>
+  </div>
+</div>
+
+<div id="info-card" class="glass-panel">
+  <h3>MARIGOLD · 萬壽菊號</h3>
+  <div class="sub">三桅橫帆船（Full-rigged Ship）· 瓶海註冊號 MS-001</div>
+  <table>
+    <tr><td>船型</td><td>三桅橫帆船 · 木質船體 · 全帆纜裝</td></tr>
+    <tr><td>船籍</td><td>瓶海註冊 · 編號 MS-001</td></tr>
+    <tr><td>船長</td><td>OMP 航海士</td></tr>
+    <tr><td>船員</td><td>12 名（含一只瓶中海鷗）</td></tr>
+    <tr><td>吃水</td><td>微縮比例 · 約 9 cm（1:870）</td></tr>
+    <tr><td>動力</td><td>信風 + 好奇心</td></tr>
+    <tr><td>旗艦口號</td><td style="color:var(--accent2)">A sea in a bottle, an ocean in the heart.</td></tr>
+  </table>
+  <div class="motto">「願信風永遠吹向你的甲板。」</div>
+  <button id="b-close">收起船籍證明</button>
+</div>
+
+<div id="loading">正在放風入瓶……</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+/* ============================================================
+   0. 全域常數與狀態
+   ============================================================ */
+const R_BODY = 1.0;          // 玻璃瓶身內半径
+const BOTTLE_OFF = 0.0;      // 海洋內容以原點為基準，瓶身對齊（lathe y → world x）
+const WATER_Y = 0.06;        // 水面高度
+const ROUTE_CX = -0.5;       // 船迴旋航線中心 x
+const ROUTE_R = 0.30;        // 航線半径
+const AMP_SCALE = 0.055;     // 風浪滑桿 → 波高
+
+const state = {
+  time: 10.5, timeAuto: false, amp: 0.45, speed: 1.0,
+  camMode: 'free', autoRotate: false, life: true, sound: false,
+  routeAngle: 0,
+};
+
+function smoothstep(a, b, x){
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
+// 瓶內半徑剖面（供沙地錐形與水面裁剪共用）
+function innerRadius(x){
+  let r = R_BODY - 0.72 * smoothstep(0.55, 1.15, x);   // 肩部收進瓶頸
+  if (x < -1.70){                                       // 瓶底圓頂收尾（僅最末端）
+    const t = Math.min(1, (-1.70 - x) / 0.22);
+    r *= Math.sqrt(Math.max(0, 1 - t * t));
+  }
+  return Math.max(r, 0.02);
+}
+// 波浪高度函數（JS 版；GLSL 版於水 shader 內保持一致）
+function waveH(x, z, t, A){
+  return A * (
+    Math.sin(x * 6.0 + t * 1.4) * 0.35 +
+    Math.sin(z * 8.0 - t * 1.1 + x * 2.0) * 0.25 +
+    Math.sin((x + z) * 11.0 + t * 2.2) * 0.15
+  );
+}
+
+/* ============================================================
+   1. Renderer / Scene / Camera / Lights
+   ============================================================ */
+const canvas = document.getElementById('scene');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+
+const scene = new THREE.Scene();
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.05, 120);
+camera.position.set(2.5, 2.2, 4.7);
+
+const controls = new OrbitControls(camera, canvas);
+controls.target.set(-0.4, 0.05, 0);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.minDistance = 0.5;
+controls.maxDistance = 12;
+controls.autoRotateSpeed = 0.6;
+
+const sunLight = new THREE.DirectionalLight(0xfff2d8, 2.6);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(2048, 2048);
+sunLight.shadow.camera.left = -3; sunLight.shadow.camera.right = 3;
+sunLight.shadow.camera.top = 3; sunLight.shadow.camera.bottom = -3;
+sunLight.shadow.camera.near = 0.5; sunLight.shadow.camera.far = 14;
+sunLight.shadow.bias = -0.0004;
+scene.add(sunLight, sunLight.target);
+
+const moonLight = new THREE.DirectionalLight(0x8fb4ff, 0.0);
+scene.add(moonLight, moonLight.target);
+const hemi = new THREE.HemisphereLight(0xbfd8ff, 0x30414f, 0.55);
+scene.add(hemi);
+
+/* ============================================================
+   2. 天空 / 星空 / 太陽
+   ============================================================ */
+const skyUniforms = {
+  uTop: { value: new THREE.Color(0x4a90d9) },
+  uHorizon: { value: new THREE.Color(0xbfe3ff) },
+};
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false,
+  uniforms: skyUniforms,
+  vertexShader: `
+    varying vec3 vDir;
+    void main(){
+      vDir = normalize(position);
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }`,
+  fragmentShader: `
+    uniform vec3 uTop; uniform vec3 uHorizon;
+    varying vec3 vDir;
+    void main(){
+      float h = clamp(vDir.y * 0.5 + 0.5, 0.0, 1.0);
+      vec3 col = mix(uHorizon, uTop, pow(h, 0.75));
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+scene.add(new THREE.Mesh(new THREE.SphereGeometry(46, 32, 20), skyMat));
+
+// 星空
+const starGeo = new THREE.BufferGeometry();
+{
+  const N = 900, pos = new Float32Array(N * 3);
+  for (let i = 0; i < N; i++){
+    const u = Math.random() * 2 - 1, ph = Math.random() * Math.PI * 2;
+    const s = Math.sqrt(1 - u * u), rr = 42;
+    pos[i*3] = rr * s * Math.cos(ph);
+    pos[i*3+1] = Math.abs(rr * u) * 0.9 + 1.0;
+    pos[i*3+2] = rr * s * Math.sin(ph);
+  }
+  starGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+}
+const starMat = new THREE.PointsMaterial({
+  color: 0xdfeaff, size: 0.09, transparent: true, opacity: 0,
+  depthWrite: false, sizeAttenuation: true,
+});
+scene.add(new THREE.Points(starGeo, starMat));
+
+// 太陽可視球體
+const sunMesh = new THREE.Mesh(
+  new THREE.SphereGeometry(1.6, 24, 24),
+  new THREE.MeshBasicMaterial({ color: 0xffe9b0 })
+);
+scene.add(sunMesh);
+/* ============================================================
+   3. 玻璃瓶 / 木座 / 沙地 / 岩石 / 海草
+   ============================================================ */
+const world = new THREE.Group();
+scene.add(world);
+const seaGroup = new THREE.Group();   // 海洋內容以瓶軸 (y = R_BODY) 為基準
+world.add(seaGroup);
+
+// --- 玻璃瓶（lathe 剖面：y → 世界 x，瓶口朝 +X，置於 y = R_BODY）---
+const lathePts = [
+  [0.001, -1.90], [0.30, -1.93], [0.62, -1.97], [0.86, -1.995], [0.97, -1.98],
+  [1.00, -1.90], [1.00, 0.40], [0.985, 0.62], [0.92, 0.85], [0.80, 1.05],
+  [0.62, 1.22], [0.42, 1.36], [0.30, 1.45], [0.245, 1.55], [0.235, 1.72],
+  [0.245, 1.86], [0.27, 1.93], [0.30, 1.98], [0.285, 2.03], [0.22, 2.05],
+].map(p => new THREE.Vector2(p[0], p[1]));
+const glassGeo = new THREE.LatheGeometry(lathePts, 96);
+glassGeo.rotateZ(-Math.PI / 2);      // +Y → +X（瓶口朝 +X）
+glassGeo.translate(BOTTLE_OFF, R_BODY, 0);
+const glassMat = new THREE.MeshPhysicalMaterial({
+  color: 0xf4fbff, metalness: 0, roughness: 0.045,
+  transmission: 1.0, thickness: 0.35, ior: 1.5,
+  transparent: true, opacity: 1, side: THREE.DoubleSide,
+  clearcoat: 0.6, clearcoatRoughness: 0.1, depthWrite: false,
+});
+const glass = new THREE.Mesh(glassGeo, glassMat);
+glass.renderOrder = 5;
+world.add(glass);
+
+// 瓶口木塞
+const corkMat = new THREE.MeshStandardMaterial({ color: 0xb98a5a, roughness: 0.9 });
+const cork = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.165, 0.34, 24), corkMat);
+cork.rotation.z = -Math.PI / 2;
+cork.position.set(BOTTLE_OFF + 2.12, R_BODY, 0);
+cork.castShadow = true;
+world.add(cork);
+
+// --- 木座 ---
+const woodMat = new THREE.MeshStandardMaterial({ color: 0x7a5233, roughness: 0.85 });
+const cradleMat = new THREE.MeshStandardMaterial({ color: 0x5f3f27, roughness: 0.9 });
+const base = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.22, 1.5), woodMat);
+base.position.set(-0.3, 0.11, 0);
+base.receiveShadow = true; base.castShadow = true;
+world.add(base);
+function cradleAt(x){
+  // 底座上的裝飾支撑块（高度止於瓶外壁下方，不穿玻璃）
+  const block = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.34, 1.1), cradleMat);
+  block.position.set(x, 0.39, 0);
+  block.castShadow = true; block.receiveShadow = true;
+  world.add(block);
+}
+cradleAt(-1.55); cradleAt(0.45);
+
+// 桌上展示毯
+const rug = new THREE.Mesh(
+  new THREE.CircleGeometry(4.2, 64),
+  new THREE.MeshStandardMaterial({ color: 0x14324a, roughness: 1 })
+);
+rug.rotation.x = -Math.PI / 2;
+rug.position.y = 0.005;
+rug.receiveShadow = true;
+world.add(rug);
+
+// --- 沙地（以瓶內剖面為邊界的盆地；瓶外頂點剔除）---
+const sandGeo = new THREE.PlaneGeometry(3.9, 1.9, 140, 70);
+{
+  const p = sandGeo.attributes.position;
+  for (let i = 0; i < p.count; i++){
+    const u = p.getX(i), v = p.getY(i);        // 本機 x → 世界 x、本機 y → 世界 z
+    const cap = innerRadius(u) - 0.045;
+    let y;
+    if (Math.abs(v) > cap){
+      y = -999;                                 // 瓶外：標記剔除
+    } else {
+      y = -0.26 + 0.34 * smoothstep(cap - 0.08, cap - 0.01, Math.abs(v));   // 沙岸僅貼壁
+      y += 0.03 * Math.sin(u * 5.3 + v * 2.1) + 0.02 * Math.sin(v * 7.7 - u * 3.3);
+    }
+    p.setZ(i, y);
+  }
+  // 剔除 y = -999 的頂點與三角形
+  const idx = sandGeo.index.array;
+  const keep = [];
+  for (let i = 0; i < idx.length; i += 3){
+    const a = idx[i], b = idx[i+1], c = idx[i+2];
+    if (p.getZ(a) > -500 && p.getZ(b) > -500 && p.getZ(c) > -500) keep.push(a, b, c);
+  }
+  sandGeo.setIndex(keep);
+  sandGeo.computeVertexNormals();
+}
+sandGeo.rotateX(-Math.PI / 2);
+sandGeo.translate(0, WATER_Y, 0);
+const sandMat = new THREE.MeshStandardMaterial({ color: 0xd9c08a, roughness: 1 });
+const sand = new THREE.Mesh(sandGeo, sandMat);
+sand.receiveShadow = true;
+seaGroup.add(sand);
+
+// 岩石
+const rockMat = new THREE.MeshStandardMaterial({ color: 0x6d7683, roughness: 0.95, flatShading: true });
+const rockMat2 = new THREE.MeshStandardMaterial({ color: 0x59616d, roughness: 0.95, flatShading: true });
+const rockSpots = [[-1.72, 0.10], [-1.55, 0.28], [-1.30, -0.30], [-0.95, 0.34], [-0.75, -0.33], [-1.85, -0.12]];
+for (const [rx, rz] of rockSpots){
+  const s = 0.05 + Math.random() * 0.05;
+  const rock = new THREE.Mesh(new THREE.IcosahedronGeometry(s, 0), Math.random() < 0.5 ? rockMat : rockMat2);
+  const rad = Math.hypot(rx + 1.18, rz);
+  const cap = innerRadius(rx) - 0.055;
+  const yBase = rad > cap ? WATER_Y - 0.22 - (rad - cap) * 1.6 : WATER_Y - 0.20;
+  rock.position.set(rx, yBase + s * 0.5, rz);
+  rock.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+  rock.castShadow = true; rock.receiveShadow = true;
+  seaGroup.add(rock);
+}
+
+// 海草（隨水流搖曳）
+const weeds = [];
+const weedMat = new THREE.MeshStandardMaterial({ color: 0x2e8b57, roughness: 0.8, side: THREE.DoubleSide });
+const weedMat2 = new THREE.MeshStandardMaterial({ color: 0x3aa06d, roughness: 0.8, side: THREE.DoubleSide });
+function makeWeed(x, z){
+  const h = 0.16 + Math.random() * 0.14;
+  const g = new THREE.Group();
+  const n = 2 + Math.floor(Math.random() * 2);
+  for (let i = 0; i < n; i++){
+    const blade = new THREE.Mesh(new THREE.ConeGeometry(0.012, h, 5), Math.random() < 0.5 ? weedMat : weedMat2);
+    blade.position.set((Math.random() - 0.5) * 0.05, h / 2, (Math.random() - 0.5) * 0.05);
+    blade.rotation.z = (Math.random() - 0.5) * 0.5;
+    blade.castShadow = true;
+    g.add(blade);
+  }
+  const rad = Math.hypot(x + 1.18, z);
+  const cap = innerRadius(x) - 0.055;
+  const yBase = rad > cap ? WATER_Y - 0.22 - (rad - cap) * 1.6 : WATER_Y - 0.20;
+  g.position.set(x, yBase, z);
+  seaGroup.add(g);
+  weeds.push({ g, phase: Math.random() * Math.PI * 2 });
+}
+[[-1.62, 0.22], [-1.42, -0.24], [-1.05, 0.30], [-0.82, -0.26], [-1.78, 0.02]].forEach(function(sp){ makeWeed(sp[0], sp[1]); });
+
+/* ============================================================
+   4. 水面（ShaderMaterial：波浪 / 菲涅耳 / 泡沫 / 岸線泡沫）
+   ============================================================ */
+const waterUniforms = {
+  uTime: { value: 0 },
+  uAmp: { value: AMP_SCALE * state.amp },
+  uSunDir: { value: new THREE.Vector3(0, 1, 0) },
+  uSunColor: { value: new THREE.Color(0xfff2d8) },
+  uSkyColor: { value: new THREE.Color(0x87b8e8) },
+  uDeep: { value: new THREE.Color(0x0a6a8a) },
+  uShallow: { value: new THREE.Color(0x35b8ac) },
+  uFoam: { value: new THREE.Color(0xf2f8fc) },
+  uNight: { value: 0 },
+  uHalfW: { value: 0.975 },
+};
+const waterMat = new THREE.ShaderMaterial({
+  uniforms: waterUniforms,
+  vertexShader: `
+    uniform float uTime; uniform float uAmp;
+    varying vec3 vWorld; varying vec3 vN; varying float vH;
+    float waveH(vec2 p){
+      float t = uTime;
+      return uAmp * (
+        sin(p.x * 6.0 + t * 1.4) * 0.35 +
+        sin(p.y * 8.0 - t * 1.1 + p.x * 2.0) * 0.25 +
+        sin((p.x + p.y) * 11.0 + t * 2.2) * 0.15
+      );
+    }
+    void main(){
+      vec3 pos = position;
+      float h = waveH(pos.xz);
+      pos.y += h;
+      vH = h;
+      float e = 0.03;
+      float hx = waveH(pos.xz + vec2(e, 0.0)) - waveH(pos.xz - vec2(e, 0.0));
+      float hz = waveH(pos.xz + vec2(0.0, e)) - waveH(pos.xz - vec2(0.0, e));
+      vN = normalize(vec3(-hx / (2.0 * e), 1.0, -hz / (2.0 * e)));
+      vec4 wp = modelMatrix * vec4(pos, 1.0);
+      vWorld = wp.xyz;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: `
+    uniform vec3 uSunDir; uniform vec3 uSunColor; uniform vec3 uSkyColor;
+    uniform vec3 uDeep; uniform vec3 uShallow; uniform vec3 uFoam;
+    uniform float uNight; uniform float uAmp; uniform float uHalfW;
+    varying vec3 vWorld; varying vec3 vN; varying float vH;
+    void main(){
+      vec3 N = normalize(vN);
+      vec3 V = normalize(cameraPosition - vWorld);
+      float edge = abs(vWorld.z) / uHalfW;               // 沿瓶側壁量測（z 方向）
+      float shore = smoothstep(0.88, 0.995, edge);       // 僅左右兩側瓶壁起泡沫
+      float crest = smoothstep(0.62, 1.0, vH / max(uAmp, 0.001));
+      float foam = clamp(shore * 0.9 + crest * 0.4, 0.0, 1.0);
+      float diff = max(dot(N, normalize(uSunDir)), 0.0);
+      vec3 col = mix(uDeep, uShallow, 0.35 + 0.4 * diff);
+      col = mix(col, uSkyColor * 0.55, pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.6);
+      vec3 H = normalize(uSunDir + V);
+      float spec = pow(max(dot(N, H), 0.0), 120.0);
+      col += uSunColor * spec * (1.2 - uNight * 0.9);
+      col = mix(col, uFoam, foam * (0.75 - uNight * 0.45));
+      col *= (1.0 - uNight * 0.55);
+      gl_FragColor = vec4(col, 0.80);
+    }`,
+  transparent: true, depthWrite: false,
+});
+const waterGeo = new THREE.PlaneGeometry(3.8, 1.9, 140, 70);
+{
+  const p = waterGeo.attributes.position;
+  for (let i = 0; i < p.count; i++){
+    const u = p.getX(i), v = p.getY(i);
+    let cap = innerRadius(u) - 0.02;          // 裁進瓶壁
+    cap = Math.max(cap, 0.02);
+    let z = v;
+    if (Math.abs(z) > cap) z = Math.sign(z) * cap;   // 徑向夾到瓶內剖面
+    p.setXYZ(i, u, z, 0);                     // 本機 y = 橫向值（rotate 後成世界 z）
+  }
+}
+waterGeo.rotateX(-Math.PI / 2);
+waterGeo.translate(0, WATER_Y, 0);
+const water = new THREE.Mesh(waterGeo, waterMat);
+water.renderOrder = 2;
+seaGroup.add(water);
+
+/* ============================================================
+   5. 三桅帆船 MARIGOLD
+   船軸向 +X（船頭），+Z 為右舷。局部原點在吃水線。
+   ============================================================ */
+const ship = new THREE.Group();
+const shipScale = 0.24;
+ship.scale.setScalar(shipScale);
+seaGroup.add(ship);
+
+const hullMat = new THREE.MeshStandardMaterial({ color: 0x5d3a22, roughness: 0.75 });
+const deckMat = new THREE.MeshStandardMaterial({ color: 0x8a6a44, roughness: 0.85 });
+const stripeMat = new THREE.MeshStandardMaterial({ color: 0xe8d9b8, roughness: 0.7 });
+const sailMat = new THREE.MeshStandardMaterial({
+  color: 0xf6efdd, roughness: 0.9, side: THREE.DoubleSide,
+});
+const mastMat = new THREE.MeshStandardMaterial({ color: 0x3e2a18, roughness: 0.9 });
+const ropeMat = new THREE.LineBasicMaterial({ color: 0x2a1d10, transparent: true, opacity: 0.75 });
+const goldMat = new THREE.MeshStandardMaterial({ color: 0xd9a441, roughness: 0.35, metalness: 0.6 });
+
+// --- 船體截面（x, 半寬）---
+const hullSections = [
+  [-1.05, 0.10], [-0.85, 0.22], [-0.5, 0.31], [0.0, 0.345],
+  [0.5, 0.315], [0.85, 0.235], [1.05, 0.12],
+];
+function makeHull(){
+  const pts = [];
+  const NL = 20;
+  for (const [x, w] of hullSections){
+    for (let i = 0; i <= NL; i++){
+      const a = (i / NL) * Math.PI;             // 0 右舷水線 → π 左舷水線
+      pts.push(new THREE.Vector3(x, -0.42 * Math.sin(a), w * Math.cos(a)));
+    }
+  }
+  // 相鄰截面縫合
+  const pos = [], idx = [];
+  const ring = NL + 1;
+  for (let s = 0; s < hullSections.length; s++){
+    for (let i = 0; i < ring; i++){
+      const p = pts[s * ring + i];
+      pos.push(p.x, p.y, p.z);
+    }
+  }
+  for (let s = 0; s < hullSections.length - 1; s++){
+    for (let i = 0; i < ring - 1; i++){
+      const a = s * ring + i, b = a + 1, c = a + ring, d = c + 1;
+      idx.push(a, c, b, b, c, d);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+const hull = new THREE.Mesh(makeHull(), hullMat);
+hull.castShadow = true;
+ship.add(hull);
+
+// 甲板與舷牆
+const deck = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.06, 0.62), deckMat);
+deck.position.set(-0.05, 0.02, 0);
+deck.castShadow = true; deck.receiveShadow = true;
+ship.add(deck);
+for (const side of [1, -1]){
+  const rail = new THREE.Mesh(new THREE.BoxGeometry(1.95, 0.14, 0.05), hullMat);
+  rail.position.set(-0.05, 0.1, side * 0.315);
+  rail.castShadow = true;
+  ship.add(rail);
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.07, 0.02), stripeMat);
+  stripe.position.set(-0.05, -0.05, side * 0.345);
+  ship.add(stripe);
+}
+// 尾樓與舵
+const sternCastle = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.3, 0.56), hullMat);
+sternCastle.position.set(-0.78, 0.2, 0);
+sternCastle.castShadow = true;
+ship.add(sternCastle);
+const tiller = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.025, 0.5, 8), mastMat);
+tiller.position.set(-1.0, 0.16, 0);
+tiller.rotation.z = Math.PI / 2 - 0.35;
+ship.add(tiller);
+// 船首斜桅
+const bowsprit = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.045, 1.1, 8), mastMat);
+bowsprit.position.set(1.5, 0.28, 0);
+bowsprit.rotation.z = Math.PI / 2 - 0.32;
+bowsprit.castShadow = true;
+ship.add(bowsprit);
+// 龍骨飾（船尾金色捲曲）
+for (let i = 0; i < 3; i++){
+  const curl = new THREE.Mesh(new THREE.TorusGeometry(0.09, 0.028, 8, 14, Math.PI * 1.4), goldMat);
+  curl.position.set(-1.12 - i * 0.02, 0.24 - i * 0.14, 0);
+  curl.rotation.y = Math.PI / 2;
+  curl.rotation.x = 0.4;
+  ship.add(curl);
+}
+// 船名牌
+{
+  const cv = document.createElement('canvas');
+  cv.width = 256; cv.height = 64;
+  const cx = cv.getContext('2d');
+  cx.fillStyle = '#2a1a0c'; cx.fillRect(0, 0, 256, 64);
+  cx.strokeStyle = '#d9a441'; cx.lineWidth = 4; cx.strokeRect(4, 4, 248, 56);
+  cx.fillStyle = '#e8c86e'; cx.font = 'bold 34px serif';
+  cx.textAlign = 'center'; cx.textBaseline = 'middle';
+  cx.fillText('MARIGOLD', 128, 34);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const plate = new THREE.Mesh(
+    new THREE.BoxGeometry(0.6, 0.15, 0.02),
+    new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6 })
+  );
+  plate.position.set(0.55, -0.02, 0.352);
+  ship.add(plate);
+  const plate2 = plate.clone();
+  plate2.position.z = -0.352;
+  plate2.rotation.y = Math.PI;
+  ship.add(plate2);
+}
+// 砲門（舷側金色小方塊）
+for (let i = 0; i < 4; i++){
+  for (const side of [1, -1]){
+    const port = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.09, 0.02), goldMat);
+    port.position.set(-0.35 + i * 0.28, 0.02, side * 0.355);
+    ship.add(port);
+  }
+}
+// 纜繩樁
+for (const bx of [0.85, -0.65]){
+  const bit = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.04, 0.12, 8), mastMat);
+  bit.position.set(bx, 0.12, 0);
+  ship.add(bit);
+}
+// 小艇
+const dinghy = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.1, 0.16), deckMat);
+dinghy.position.set(-0.35, 0.12, 0.18);
+dinghy.rotation.y = 0.2;
+ship.add(dinghy);
+
+// --- 桅頭與橫桁（三桅：前桅／主桅／後桅）---
+const masts = [
+  { x: 0.62, h: 1.7, yards: [[0.75, 0.62], [1.25, 0.78]] },
+  { x: -0.05, h: 2.0, yards: [[0.8, 0.68], [1.4, 0.85]] },
+  { x: -0.72, h: 1.55, yards: [[0.7, 0.55]] },
+];
+const sails = [];   // { mesh, base, phase } 供鼓風動畫
+function addMast(mx, mh, yardDefs){
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.05, mh, 10), mastMat);
+  mast.position.set(mx, mh / 2 + 0.05, 0);
+  mast.castShadow = true;
+  ship.add(mast);
+  const top = new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 10), goldMat);
+  top.position.set(mx, mh + 0.07, 0);
+  ship.add(top);
+  for (const [yy, yw] of yardDefs){
+    const yard = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, yw * 2, 8), mastMat);
+    yard.rotation.x = Math.PI / 2;
+    yard.position.set(mx, yy, 0);
+    yard.castShadow = true;
+    ship.add(yard);
+    // 帆：懸掛於橫桁下方的微鼓曲面
+    const sh = yy * 0.52;
+    const sailGeo = new THREE.PlaneGeometry(yw * 1.9, sh, 10, 8);
+    const sp = sailGeo.attributes.position;
+    for (let i = 0; i < sp.count; i++){
+      const u = sp.getX(i) / (yw * 0.95);          // -1..1
+      const v = (sp.getY(i) / (sh / 2) + 1) / 2;   // 0(上)..1(下)
+      const bulge = Math.cos(u * Math.PI * 0.5) * Math.sin(v * Math.PI);
+      sp.setZ(i, bulge * 0.16);
+      sp.setY(i, sp.getY(i) - sh / 2 - 0.02);
+    }
+    sailGeo.computeVertexNormals();
+    const sail = new THREE.Mesh(sailGeo, sailMat);
+    sail.position.set(mx + 0.02, yy - 0.02, 0);
+    sail.rotation.y = Math.PI / 2;   // 帆面朝向側風（沿船軸）
+    sail.castShadow = true;
+    ship.add(sail);
+    sails.push({ mesh: sail, phase: Math.random() * Math.PI * 2 });
+  }
+}
+for (const m of masts) addMast(m.x, m.h, m.yards);
+
+// 三角首帆（斜桅 → 前桅）
+{
+  const g = new THREE.BufferGeometry();
+  const verts = new Float32Array([
+    1.95, 0.55, 0,   0.66, 1.55, 0,   0.68, 0.35, 0,
+    1.95, 0.55, 0,   0.68, 0.35, 0,   1.0, 0.15, 0,
+  ]);
+  g.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+  g.computeVertexNormals();
+  const jib = new THREE.Mesh(g, sailMat);
+  jib.castShadow = true;
+  ship.add(jib);
+  sails.push({ mesh: jib, phase: 1.7 });
+}
+
+// --- 靜索（纜繩）---
+function rope(a, b){
+  const g = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(...a), new THREE.Vector3(...b),
+  ]);
+  ship.add(new THREE.Line(g, ropeMat));
+}
+for (const m of masts){
+  rope([m.x, m.h + 0.05, 0], [m.x + 0.55, 0.14, 0.31]);
+  rope([m.x, m.h + 0.05, 0], [m.x + 0.55, 0.14, -0.31]);
+  rope([m.x, m.h + 0.05, 0], [m.x - 0.5, 0.12, 0.3]);
+  rope([m.x, m.h + 0.05, 0], [m.x - 0.5, 0.12, -0.3]);
+}
+rope([0.62, 1.7, 0], [1.9, 0.5, 0]);          // 前桅 → 斜桅
+rope([-0.72, 1.6, 0], [-0.05, 2.05, 0]);       // 後桅 → 主桅
+rope([-0.05, 2.05, 0], [0.62, 1.75, 0]);       // 主桅 → 前桅
+
+// --- 萬壽菊旗（船尾，vertex 波動）---
+{
+  const fg = new THREE.PlaneGeometry(0.34, 0.2, 12, 6);
+  const flag = new THREE.Mesh(fg, new THREE.MeshStandardMaterial({
+    color: 0xffb52e, roughness: 0.85, side: THREE.DoubleSide,
+  }));
+  flag.position.set(-1.28, 1.12, 0);
+  ship.add(flag);
+  sails.push({ mesh: flag, phase: 0.6, flag: true });
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.5, 6), mastMat);
+  pole.position.set(-1.12, 0.95, 0);
+  ship.add(pole);
+}
+
+// 船尾燈籠
+const lanternMat = new THREE.MeshStandardMaterial({
+  color: 0xffdf9e, emissive: 0xffb84d, emissiveIntensity: 0.4, roughness: 0.5,
+});
+const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 10), lanternMat);
+lantern.position.set(-1.05, 0.42, 0);
+ship.add(lantern);
+const lanternLight = new THREE.PointLight(0xffb84d, 0, 0.9, 2);
+lanternLight.position.copy(lantern.position);
+ship.add(lanternLight);
+
+/* ============================================================
+   6. 生態：魚群 / 氣泡 / 船尾浪
+   ============================================================ */
+const lifeGroup = new THREE.Group();
+seaGroup.add(lifeGroup);
+
+// 小魚（錐形身體 + 三角尾）
+const fishColors = [0xff7f50, 0xffd166, 0x59d6c9, 0x9b8cff, 0xff6e9e];
+const fishes = [];
+function makeFish(color){
+  const g = new THREE.Group();
+  const bodyMat = new THREE.MeshStandardMaterial({ color, roughness: 0.6 });
+  const body = new THREE.Mesh(new THREE.ConeGeometry(0.02, 0.09, 8), bodyMat);
+  body.rotation.z = -Math.PI / 2;
+  g.add(body);
+  const tail = new THREE.Mesh(new THREE.ConeGeometry(0.018, 0.04, 4), bodyMat);
+  tail.rotation.z = Math.PI / 2;
+  tail.position.x = -0.06;
+  tail.scale.z = 0.35;
+  g.add(tail);
+  g.userData.tail = tail;
+  return g;
+}
+for (let i = 0; i < 9; i++){
+  const f = makeFish(fishColors[i % fishColors.length]);
+  const sc = 0.8 + Math.random() * 0.6;
+  f.scale.setScalar(sc);
+  lifeGroup.add(f);
+  fishes.push({
+    g: f,
+    r: 0.14 + Math.random() * 0.3,
+    y: WATER_Y - 0.06 - Math.random() * 0.09,
+    speed: (0.25 + Math.random() * 0.45) * (Math.random() < 0.5 ? 1 : -1),
+    phase: Math.random() * Math.PI * 2,
+    cx: ROUTE_CX + (Math.random() - 0.5) * 0.2,
+    cz: (Math.random() - 0.5) * 0.2,
+  });
+}
+
+// 氣泡
+const bubbleGeo = new THREE.SphereGeometry(0.008, 8, 8);
+const bubbleMat = new THREE.MeshStandardMaterial({
+  color: 0xcfeeff, transparent: true, opacity: 0.55, roughness: 0.1,
+});
+const bubbles = [];
+for (let i = 0; i < 14; i++){
+  const b = new THREE.Mesh(bubbleGeo, bubbleMat);
+  lifeGroup.add(b);
+  bubbles.push({
+    mesh: b,
+    x: -1.9 + Math.random() * 1.4,
+    z: (Math.random() - 0.5) * 0.7,
+    y: WATER_Y - 0.18 + Math.random() * 0.12,
+    speed: 0.02 + Math.random() * 0.03,
+    phase: Math.random() * Math.PI * 2,
+  });
+}
+
+// 船尾浪（漸隱白色圓環）
+const wakeTex = (() => {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 64;
+  const cx = cv.getContext('2d');
+  const gr = cx.createRadialGradient(32, 32, 6, 32, 32, 32);
+  gr.addColorStop(0, 'rgba(255,255,255,0.9)');
+  gr.addColorStop(1, 'rgba(255,255,255,0)');
+  cx.fillStyle = gr;
+  cx.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(cv);
+})();
+const wakes = [];
+for (let i = 0; i < 6; i++){
+  const w = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.16, 0.16),
+    new THREE.MeshBasicMaterial({
+      map: wakeTex, transparent: true, opacity: 0, depthWrite: false,
+    })
+  );
+  w.rotation.x = -Math.PI / 2;
+  w.renderOrder = 4;
+  seaGroup.add(w);
+  wakes.push({ mesh: w, life: 1 });
+}
+let wakeTimer = 0;
+
+/* ============================================================
+   7. 海浪音效（WebAudio  Noise + Lowpass，無需外部檔案）
+   ============================================================ */
+let audioCtx = null, waveGain = null;
+function buildAudio(){
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  const len = audioCtx.sampleRate * 4;
+  const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+  const d = buf.getChannelData(0);
+  let last = 0;
+  for (let i = 0; i < len; i++){
+    const white = Math.random() * 2 - 1;
+    last = (last + 0.02 * white) / 1.02;      // 棕噪音較像海浪
+    d[i] = last * 3.5;
+  }
+  const src = audioCtx.createBufferSource();
+  src.buffer = buf; src.loop = true;
+  const lp = audioCtx.createBiquadFilter();
+  lp.type = 'lowpass'; lp.frequency.value = 420; lp.Q.value = 0.6;
+  waveGain = audioCtx.createGain();
+  waveGain.gain.value = 0;
+  // 缓慢的浪涌 LFO
+  const lfo = audioCtx.createOscillator();
+  const lfoG = audioCtx.createGain();
+  lfo.frequency.value = 0.13; lfoG.gain.value = 0.035;
+  lfo.connect(lfoG).connect(waveGain.gain);
+  src.connect(lp).connect(waveGain).connect(audioCtx.destination);
+  src.start(); lfo.start();
+}
+
+/* ============================================================
+   8. 晝夜迴圈
+   ============================================================ */
+const skyDayTop = new THREE.Color(0x3f86d6), skyDayHor = new THREE.Color(0xbfe3ff);
+const skyNightTop = new THREE.Color(0x050a1c), skyNightHor = new THREE.Color(0x16243f);
+const skyDuskTop = new THREE.Color(0x5a4d8f), skyDuskHor = new THREE.Color(0xff9e6e);
+const tmpC1 = new THREE.Color(), tmpC2 = new THREE.Color();
+const sunDir = new THREE.Vector3();
+
+function applyDayNight(t){
+  const th = ((t - 6) / 24) * Math.PI * 2;
+  sunDir.set(Math.cos(th), Math.sin(th), 0.35).normalize();
+  const day = THREE.MathUtils.clamp(sunDir.y * 1.6 + 0.25, 0, 1);
+  const night = 1 - day;
+  const dusk = Math.pow(Math.max(0, 1 - Math.abs(sunDir.y) * 4.5), 2);
+
+  sunLight.position.copy(sunDir).multiplyScalar(6);
+  sunLight.intensity = 2.6 * day;
+  sunLight.color.setHSL(0.1, 0.55, 0.5 + 0.3 * (1 - dusk));
+  moonLight.position.copy(sunDir).multiplyScalar(-6);
+  moonLight.intensity = 0.35 * night;
+  hemi.intensity = 0.12 + 0.45 * day;
+
+  tmpC1.copy(skyNightTop).lerp(skyDayTop, day).lerp(skyDuskTop, dusk * 0.8);
+  tmpC2.copy(skyNightHor).lerp(skyDayHor, day).lerp(skyDuskHor, dusk * 0.9);
+  skyUniforms.uTop.value.copy(tmpC1);
+  skyUniforms.uHorizon.value.copy(tmpC2);
+  starMat.opacity = night * 0.9;
+
+  sunMesh.position.copy(sunDir).multiplyScalar(38);
+  sunMesh.visible = sunDir.y > -0.1;
+  sunMesh.material.color.setHSL(0.11 - dusk * 0.06, 0.9, 0.62 + day * 0.2);
+
+  waterUniforms.uSunDir.value.copy(sunDir);
+  waterUniforms.uSunColor.value.copy(sunLight.color);
+  waterUniforms.uSkyColor.value.copy(tmpC2);
+  waterUniforms.uNight.value = night;
+
+  renderer.toneMappingExposure = 0.75 + day * 0.35;
+  lanternMat.emissiveIntensity = 0.25 + night * 2.2;
+  lanternLight.intensity = night * 1.4;
+  return night;
+}
+
+/* ============================================================
+   9. UI 綁定
+   ============================================================ */
+const $ = (id) => document.getElementById(id);
+function seaLabel(a){
+  if (a < 0.15) return ' calm · 微波';
+  if (a < 0.4) return '輕浪';
+  if (a < 0.7) return '中浪';
+  return '大浪';
+}
+function fmtTime(t){
+  const h = Math.floor(t), m = Math.floor((t - h) * 60);
+  return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+}
+function knots(){ return (state.speed * 8).toFixed(1) + ' 節'; }
+
+$('s-time').addEventListener('input', e => {
+  state.time = parseFloat(e.target.value);
+  $('v-time').textContent = fmtTime(state.time);
+});
+$('t-timeauto').addEventListener('change', e => { state.timeAuto = e.target.checked; });
+$('s-wave').addEventListener('input', e => {
+  state.amp = parseFloat(e.target.value);
+  $('v-wave').textContent = seaLabel(state.amp);
+  $('hud-sea').textContent = seaLabel(state.amp);
+});
+$('s-speed').addEventListener('input', e => {
+  state.speed = parseFloat(e.target.value);
+  $('v-speed').textContent = knots();
+  $('hud-speed').textContent = knots();
+});
+$('t-rotate').addEventListener('change', e => { state.autoRotate = e.target.checked; });
+$('t-life').addEventListener('change', e => {
+  state.life = e.target.checked;
+  lifeGroup.visible = state.life;
+});
+$('b-sound').addEventListener('click', () => {
+  state.sound = !state.sound;
+  if (state.sound && !audioCtx) buildAudio();
+  if (audioCtx){
+    if (state.sound) audioCtx.resume();
+    waveGain.gain.linearRampToValueAtTime(state.sound ? 0.12 : 0, audioCtx.currentTime + 0.4);
+  }
+  $('b-sound').textContent = state.sound ? '🔊 關閉海浪聲' : '🔇 開啟海浪聲';
+});
+
+// 攝影機模式
+const camButtons = $('cam-buttons').querySelectorAll('button');
+camButtons.forEach(b => b.addEventListener('click', () => {
+  state.camMode = b.dataset.cam;
+  camButtons.forEach(x => x.classList.toggle('active', x === b));
+  controls.enabled = state.camMode === 'free';
+  controls.autoRotate = state.autoRotate && state.camMode === 'free';
+}));
+
+// 船隻資訊卡（點擊船體開啟）
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+let downXY = null;
+canvas.addEventListener('pointerdown', e => { downXY = [e.clientX, e.clientY]; });
+canvas.addEventListener('pointerup', e => {
+  if (!downXY) return;
+  const moved = Math.hypot(e.clientX - downXY[0], e.clientY - downXY[1]);
+  downXY = null;
+  if (moved > 6) return;
+  pointer.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(pointer, camera);
+  const hit = raycaster.intersectObject(ship, true);
+  if (hit.length) $('info-card').classList.add('show');
+});
+$('b-close').addEventListener('click', () => $('info-card').classList.remove('show'));
+window.addEventListener('keydown', e => {
+  if (e.key === 'Escape') $('info-card').classList.remove('show');
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+/* ============================================================
+   10. 主循環
+   ============================================================ */
+const clock = new THREE.Clock();
+let elapsed = 0;
+const shipPos = new THREE.Vector3();
+const shipTangent = new THREE.Vector3();
+const camTarget = new THREE.Vector3();
+const headingNames = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+
+function updateShip(dt, night){
+  state.routeAngle += dt * 0.55 * state.speed;
+  const a = state.routeAngle;
+  const px = ROUTE_CX + Math.cos(a) * ROUTE_R;
+  const pz = Math.sin(a) * ROUTE_R;
+  // 切線方向（航向）
+  shipTangent.set(-Math.sin(a), 0, Math.cos(a)).normalize();
+  const yaw = Math.atan2(-shipTangent.z, shipTangent.x);
+  const h = waveH(px, pz, elapsed, AMP_SCALE * state.amp);
+  ship.position.set(px, WATER_Y + h + 0.015, pz);
+  ship.rotation.y = yaw;
+  // 隨波搖曳：橫波傾斜 +  longitudinal 搖晃
+  const hx = (waveH(px + 0.05, pz, elapsed, AMP_SCALE * state.amp)
+            - waveH(px - 0.05, pz, elapsed, AMP_SCALE * state.amp)) / 0.1;
+  const hz = (waveH(px, pz + 0.05, elapsed, AMP_SCALE * state.amp)
+            - waveH(px, pz - 0.05, elapsed, AMP_SCALE * state.amp)) / 0.1;
+  ship.rotation.z = THREE.MathUtils.clamp(-hx * 0.6, -0.35, 0.35);
+  ship.rotation.x = THREE.MathUtils.clamp(hz * 0.6, -0.3, 0.3);
+
+  // 罗盘
+  const bearingDeg = ((yaw * 180 / Math.PI) % 360 + 360) % 360;
+  $('needle').style.transform = 'rotate(' + (-bearingDeg) + 'deg)';
+  $('bearing').textContent = String(Math.round(bearingDeg)).padStart(3, '0') + '°';
+  $('hud-heading').textContent =
+    headingNames[Math.round(bearingDeg / 45) % 8] + ' · ' +
+    String(Math.round(bearingDeg)).padStart(3, '0') + '°';
+}
+
+function updateLife(dt, night){
+  if (!state.life) return;
+  for (const f of fishes){
+    f.phase += dt * f.speed;
+    const x = f.cx + Math.cos(f.phase) * f.r;
+    const z = f.cz + Math.sin(f.phase) * f.r;
+    const nx = f.cx + Math.cos(f.phase + 0.05) * f.r;
+    const nz = f.cz + Math.sin(f.phase + 0.05) * f.r;
+    f.g.position.set(x, f.y + Math.sin(elapsed * 2 + f.phase) * 0.008, z);
+    f.g.rotation.y = Math.atan2(-(nz - z), nx - x);
+    f.g.userData.tail.rotation.y = Math.sin(elapsed * 9 + f.phase) * 0.5;
+    f.g.visible = night < 0.75;
+  }
+  for (const b of bubbles){
+    b.y += dt * b.speed;
+    b.mesh.position.set(b.x + Math.sin(elapsed * 3 + b.phase) * 0.01, b.y, b.z);
+    if (b.y > WATER_Y - 0.005){
+      b.y = WATER_Y - 0.2;
+      b.x = -1.9 + Math.random() * 1.4;
+      b.z = (Math.random() - 0.5) * 0.7;
+    }
+  }
+}
+
+function updateWake(dt){
+  wakeTimer -= dt;
+  if (wakeTimer <= 0 && state.speed > 0.05){
+    wakeTimer = 0.55;
+    const w = wakes.find(w => w.life >= 1);
+    if (w){
+      w.life = 0;
+      w.mesh.position.set(
+        ship.position.x - shipTangent.x * 0.18,
+        WATER_Y + 0.012,
+        ship.position.z - shipTangent.z * 0.18
+      );
+      w.mesh.scale.setScalar(0.6);
+    }
+  }
+  for (const w of wakes){
+    if (w.life < 1){
+      w.life = Math.min(1, w.life + dt * 0.5);
+      w.mesh.scale.setScalar(0.6 + w.life * 1.6);
+      w.mesh.material.opacity = 0.5 * (1 - w.life);
+    }
+  }
+}
+
+function updateSails(){
+  for (const s of sails){
+    if (s.flag){
+      const p = s.mesh.geometry.attributes.position;
+      for (let i = 0; i < p.count; i++){
+        const x = p.getX(i);
+        p.setZ(i, Math.sin(x * 18 + elapsed * 7) * 0.03 * (x + 0.17));
+      }
+      p.needsUpdate = true;
+    } else {
+      s.mesh.rotation.x = Math.sin(elapsed * 1.7 + s.phase) * 0.06 * (0.4 + state.amp);
+    }
+  }
+}
+
+function updateCamera(){
+  if (state.camMode === 'free'){
+    controls.autoRotate = state.autoRotate;
+    controls.update();
+    return;
+  }
+  const p = ship.position;
+  if (state.camMode === 'chase'){
+    camTarget.set(
+      p.x - shipTangent.x * 0.9,
+      p.y + 0.55,
+      p.z - shipTangent.z * 0.9
+    );
+    camera.position.lerp(camTarget, 0.06);
+    camera.lookAt(p.x, p.y + 0.12, p.z);
+  } else if (state.camMode === 'deck'){
+    camTarget.set(
+      p.x + shipTangent.x * 0.12,
+      p.y + 0.22,
+      p.z + shipTangent.z * 0.12
+    );
+    camera.position.lerp(camTarget, 0.12);
+    camera.lookAt(p.x + shipTangent.x * 1.5, p.y + 0.15, p.z + shipTangent.z * 1.5);
+  } else if (state.camMode === 'top'){
+    camTarget.set(ROUTE_CX, 3.2, 0.001);
+    camera.position.lerp(camTarget, 0.06);
+    camera.lookAt(ROUTE_CX, 0, 0);
+  }
+}
+
+function animate(){
+  const dt = Math.min(clock.getDelta(), 0.05);
+  elapsed += dt;
+  if (state.timeAuto){
+    state.time = (state.time + dt * 0.25) % 24;
+    $('s-time').value = state.time;
+    $('v-time').textContent = fmtTime(state.time);
+  }
+  waterUniforms.uTime.value = elapsed;
+  waterUniforms.uAmp.value = AMP_SCALE * state.amp;
+  const night = applyDayNight(state.time);
+  updateShip(dt, night);
+  updateLife(dt, night);
+  updateWake(dt);
+  updateSails();
+  for (const w of weeds){
+    w.g.rotation.x = Math.sin(elapsed * 1.2 + w.phase) * 0.12 * (0.3 + state.amp);
+    w.g.rotation.z = Math.cos(elapsed * 0.9 + w.phase) * 0.1 * (0.3 + state.amp);
+  }
+  updateCamera();
+  renderer.render(scene, camera);
+}
+seaGroup.position.y = R_BODY;   // 海洋內容對齊瓶軸（瓶軸在 world y = R_BODY）
+renderer.setAnimationLoop(animate);
+
+// 首幀完成後移除載入提示
+requestAnimationFrame(() => requestAnimationFrame(() => {
+  const l = $('loading');
+  l.style.opacity = '0';
+  setTimeout(() => l.remove(), 700);
+}));
+</script>
+</body>
+</html>
