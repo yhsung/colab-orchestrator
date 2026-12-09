@@ -6,7 +6,10 @@
 #
 # 前提：兩個模型都已在 VM 的 /content 下載完成（setup_seppia_*.sh 各跑過一次），
 #       且 tunnel.sh 已在跑（一條 SSH 同時轉發 8097→30000、8098→30001）。
-# 切換只換程序，不重下權重，約 1 分鐘。
+# 切換只換程序，不重下權重，實測 Qwen4 ready 65.3 s、Inkling ready 36.3 s。
+#
+# colab exec 走 Jupyter WebSocket，偶發 "Connection was lost." 而整段沒執行。
+# 所以 exec 會重試，且每次都以外部的 /v1/models 200 判定是否真的切成功。
 set -euo pipefail
 
 MODEL="${1:-}"
@@ -20,6 +23,7 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 COLAB_BIN="${COLAB_BIN:-/Users/yhsung/.local/bin/colab}"
 SESSION="${SESSION:-qwen4}"
 WAIT_SEC="${WAIT_SEC:-240}"
+ATTEMPTS="${ATTEMPTS:-3}"
 TMP_PY="$(mktemp "${TMPDIR:-/tmp}/switch-model.XXXXXX.py")"
 trap 'rm -f "$TMP_PY"' EXIT
 
@@ -46,23 +50,34 @@ for pid in left:
 log = open("/content/switch-model.log","ab", buffering=0)
 p = subprocess.Popen(["bash", "${REMOTE_SCRIPT}"], stdout=log, stderr=subprocess.STDOUT,
                      start_new_session=True, cwd="/content")
-print("stopped:", len(running), "still_alive:", len(left), "started:", p.pid)
+print("started:", p.pid)
 PY
 
-# colab exec 自己的 --timeout 不一定砍得掉卡住的請求，外層再套硬性 alarm。
-perl -e 'alarm shift; exec @ARGV' 90 "$COLAB_BIN" exec -s "$SESSION" --timeout 60 -f "$TMP_PY" 2>&1 | tail -3
+probe() {
+  curl -fsS --max-time 5 "http://127.0.0.1:${PORT}/v1/models" 2>/dev/null
+}
 
-printf '[switch] waiting for %s on 127.0.0.1:%s (max %ss)\n' "$MODEL" "$PORT" "$WAIT_SEC"
-deadline=$((SECONDS + WAIT_SEC))
-while [ "$SECONDS" -lt "$deadline" ]; do
-  if curl -fsS --max-time 5 "http://127.0.0.1:${PORT}/v1/models" >/dev/null 2>&1; then
-    printf '[switch] %s ready: http://127.0.0.1:%s/v1\n' "$MODEL" "$PORT"
-    curl -sS --max-time 5 "http://127.0.0.1:${PORT}/v1/models"
-    echo
-    exit 0
-  fi
-  sleep 5
+curl -fsS --max-time 5 "http://127.0.0.1:${PORT}/v1/models" >/dev/null 2>&1 && {
+  printf '[switch] %s already serving on 127.0.0.1:%s\n' "$MODEL" "$PORT"
+  exit 0
+}
+
+for attempt in $(seq 1 "$ATTEMPTS"); do
+  printf '[switch] attempt %s/%s: exec on %s -> %s\n' "$attempt" "$ATTEMPTS" "$SESSION" "$REMOTE_SCRIPT"
+  # colab exec 自己的 --timeout 不一定砍得掉卡住的請求，外層再套硬性 alarm。
+  perl -e 'alarm shift; exec @ARGV' 90 "$COLAB_BIN" exec -s "$SESSION" --timeout 60 -f "$TMP_PY" 2>&1 | grep -E 'started:|Error|error' | tail -2 || true
+
+  deadline=$((SECONDS + WAIT_SEC))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    if probe >/dev/null; then
+      printf '[switch] %s ready: http://127.0.0.1:%s/v1\n' "$MODEL" "$PORT"
+      probe; echo
+      exit 0
+    fi
+    sleep 5
+  done
+  printf '[switch] attempt %s timed out after %ss\n' "$attempt" "$WAIT_SEC" >&2
 done
 
-echo "[switch] timed out; check /content/seppia-*.log on the VM" >&2
+echo "[switch] gave up; check /content/seppia-*.log and /content/switch-model.log on the VM" >&2
 exit 1

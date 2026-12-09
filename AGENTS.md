@@ -251,7 +251,8 @@
    omp -p --no-session --model qwen4-colab/Qwen/Qwen4-35B-A3B "Reply with QWEN4_COLAB_OK and the result of 17 * 23."
    omp -p --no-session --model inkling-colab/thinkingmachines/Inkling-2-Mini "Reply with INKLING_COLAB_OK and the result of 17 * 23."
    ```
-4. 輪替後只驗「當前模型」那一組：`./switch_model.sh inkling` 成功時會自己印出 8098 的 `/v1/models`；另一埠 `connection refused` 屬正常。
+4. **輪替後只驗「當前模型」那一組**：`./switch_model.sh inkling` 成功時會自己印出 8098 的 `/v1/models`；另一埠 `connection refused` 屬正常。
+5. **切換要當成會失敗的動作**：`colab exec` 偶發 `RuntimeError: Connection was lost.`，此時遠端完全沒執行（2026-12-09 實測一次，Inkling 原封不動還在跑）。`switch_model.sh` 因此內建 3 次重試，且只用外部的 `/v1/models` 200 判定成功，不信 exec 的輸出。
 
 ### 5.3 憑證零留存與停機止費
 - **憑證衛生**：`HF_TOKEN` 與 `LLAMA_API_KEY` **嚴禁硬編碼**於專案腳本或文件中；應寫入權限 `0600` 的遠端 `/tmp/.hf_token`／`/tmp/.llama_api_key`，由 `start_llama_qwen4.sh` 讀入環境後立刻 `rm -f` 刪除。
