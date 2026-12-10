@@ -156,6 +156,15 @@ omp -p --no-session --model qwen4-lamq14-colab/shinmegamiboson/Qwen4-35B-A3B-Loo
 omp -p --no-session --model qwen4-lamq-colab/shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-3.5-10.6GB "Reply with LAMQ_COLAB_OK and 17 * 23."
 ```
 
+佈建完成後的驗收除了上面任一一題數學題，再跑 `omp bench` 量 TTFT 與解碼速度。`bench_omp.sh` 把兩步包成一次指令（數學題是硬門檻，bench 至少一筆成功才算過；單槽 busy 的 failure 會自動重試 1 次，仍失敗記 WARNING）：
+
+```bash
+./bench_omp.sh lamq14    # 數學題 + omp bench（chat, 3 runs），JSON 存 bench-lamq14.json
+./bench_omp.sh qwen4     # 換成任一目前在跑的後端：qwen4 | inkling | lamq | lamq14
+```
+
+lamq 的 bench 數字判讀要注意：連續請求第 2 筆 TTFT 固定約 16.8 秒、第 3 筆回 `503 busy`，但解碼速度穩定（14.7 GB 實測 `generationTps` 約 40 tok/s）。以 `generationTps` 為準，TTFT 數字大的那個值是伺服器特性不是模型變慢。
+
 ### 設定也納入版控
 
 完整設定有一份在 [`profiles/omp-models.yml`](profiles/omp-models.yml)，當作特殊測試用的 profile。`omp` 本身仍只讀 `~/.omp/agent/models.yml`，兩者靠安裝腳本同步：

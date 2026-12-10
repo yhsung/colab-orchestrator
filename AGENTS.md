@@ -330,8 +330,11 @@
    ```
    - lamq 的 14.7 GB 版單輪約 **2 分 44 秒**（32K prompt 的 prefill 佔大部分），屬正常，不要當成卡住。
    - 3.5 GB split 的同一條命令實測 **21 分 24 秒**，只建議當格式驗證用。
-4. **輪替後只驗「當前模型」那一組**：`./switch_model.sh inkling` 成功時會自己印出 8098 的 `/v1/models`；另一埠 `connection refused` 屬正常。
-5. **切換要當成會失敗的動作**：`colab exec` 偶發 `RuntimeError: Connection was lost.`，此時遠端完全沒執行（2026-12-09 實測一次，Inkling 原封不動還在跑）。`switch_model.sh` 因此內建 3 次重試，且只用外部的 `/v1/models` 200 判定成功，不信 exec 的輸出。
+4. **數學題之外還要跑 `omp bench`**：用 `./bench_omp.sh qwen4|inkling|lamq|lamq14` 一次做完數學題與 bench（chat profile 預設 3 runs、JSON 存 `bench-<name>.json`）。判讀規則：數學題是硬門檻；bench 至少一筆成功才算過，單槽伺服器 busy 的 failure 先自動重試 1 次，仍有 failure 但有成功紀錄時記 WARNING 放行（`BENCH_STRICT=1` 可收緊成硬門檻）。
+   - lamq 14.7 GB 實測基準（2026-12-11，L4）：`generationTps` 約 **40 tok/s** 且穩定；但 chat bench 連續請求有固定模式——第 1 筆 TTFT 約 1.0 秒、第 2 筆約 16.8 秒、第 3 筆回 `503 model is busy`（關閉 `--prompt-cache` 後一樣，不是快取造成）。看 lamq 數字以 `generationTps` 為準，`TTFT_p50`/`prefillTps` 會被這個模式污染，不要直接跟 Seppia 數字比。
+   - 需要更細的量測時直接用 `omp bench` 的其他 profile（`generation` 看持續解碼、`prefill` 看輸入處理、`mix` 輪替三者），`bench_omp.sh` 也接受 `PROFILE=`/`RUNS=`/`MAX_TOKENS=` 覆寫。
+5. **輪替後只驗「當前模型」那一組**：`./switch_model.sh inkling` 成功時會自己印出 8098 的 `/v1/models`；另一埠 `connection refused` 屬正常。
+6. **切換要當成會失敗的動作**：`colab exec` 偶發 `RuntimeError: Connection was lost.`，此時遠端完全沒執行（2026-12-09 實測一次，Inkling 原封不動還在跑）。`switch_model.sh` 因此內建 3 次重試，且只用外部的 `/v1/models` 200 判定成功，不信 exec 的輸出。
 
 ### 5.3 憑證零留存與停機止費
 - **憑證衛生**：`HF_TOKEN` 與 `LLAMA_API_KEY` **嚴禁硬編碼**於專案腳本或文件中；應寫入權限 `0600` 的遠端 `/tmp/.hf_token`／`/tmp/.llama_api_key`，由 `start_llama_qwen4.sh` 讀入環境後立刻 `rm -f` 刪除。
