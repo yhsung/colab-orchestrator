@@ -36,7 +36,7 @@
 | `setup_seppia_inkling.sh` | 裝同一版 Seppia ＋下載 Inkling-2-Mini（20.2 GB），完成寫 `/content/inkling-setup.rc` |
 | `start_seppia_inkling.sh` | 啟動 Inkling（`kv=seal2,dense=int8`、512K），監聽 `127.0.0.1:30001` |
 | `switch_model.sh` | **輪替入口**：`./switch_model.sh qwen4\|inkling\|lamq\|lamq14` |
-| `setup_lamq_qwen4.sh` | 建 uv venv、裝 `lookatmyquant[cuda]`＋ninja、下載 LookAtMyQuant 打包權重（預設 3.5 GB split） |
+| `setup_lamq_qwen4.sh` | 建 uv venv（預設借系統 torch 的快路徑，約 10 秒；失敗自動退回完整安裝）、下載 LookAtMyQuant 打包權重（預設 3.5 GB split） |
 | `start_lamq_qwen4.sh` | 啟動 `lamq serve`（`--device cuda`、`--ple-ram-mb 8000`），監聽 `127.0.0.1:30002` |
 | `tunnel.sh` | 一條 SSH 同時轉發 `8097→30000`、`8098→30001`、`8099→30002` |
 | `keepalive.sh` | 本機心跳，防止 Colab 回收閒置 VM（硬性 timeout，避免卡死） |
@@ -202,7 +202,7 @@ colab usage      # 應為 0.00/hr、Active assignments: 0
 - **LookAtMyQuant 的 3.5 GB flash split 在雲端 GPU 上很慢**：實測 1.1–1.5 tok/s，GPU 使用率只有 9–14%、VRAM 3.9 GiB，`rchar` 約 234 MB/s 而實際讀碟 0（全在頁快取）。也就是 CPU 在串流／攤平 cold expert，GPU 幾乎閒著——它原本是為 8 GB 手機與手機級 NVMe 設計的。
 - **同系列的 14.7 GB 版本才是這張卡的正解**：權重 14.6 GB 全在 VRAM，只有 7 GB n-gram 表要查；解碼 20–35 tok/s。
 - **lamq 的 prefill 只有 183–189 tok/s**：omp 的 32K prompt 光 prefill 就約 3 分鐘，`--prefill-chunk 0` 與 512 差異可以忽略。所以 omp 單輪 2–3 分鐘是 prefill 造成，不是解碼。
-- **`lookatmyquant[cuda]` 安裝很貴**：會釘 torch 2.14.0+cu130 與整套 CUDA wheel（約 6 GB），Colab 對 PyPI 只有 ~5 MB/s，實測約 25 分鐘。Colab 系統本身已有 torch 2.14.1+cu130，理論上可用 `--system-site-packages` + `--no-deps` 省掉這段（**未驗證**）。
+- **`lookatmyquant[cuda]` 安裝預設走快路徑**：完整安裝會釘 torch 2.14.0+cu130 與整套 CUDA wheel（約 6 GB），Colab 對 PyPI 只有 ~5 MB/s，實測約 25 分鐘。`setup_lamq_qwen4.sh` 預設 `LAMQ_INSTALL_MODE=auto`：用 `uv venv --system-site-packages` 借 Colab 預裝的 torch 2.14.1+cu130，只 `--no-deps` 裝 lamq 本體，實測約 10 秒；smoke test 不過會自動退回完整安裝，也可強制 `LAMQ_INSTALL_MODE=full`。
 - **lamq 需要 ninja** 才能編 CUDA FWHT 快路徑；PATH 裡找不到時會退回較慢的 Triton，所以 `start_lamq_qwen4.sh` 會把 venv 的 `bin` 加進 PATH。
 
 更完整的量測、配額觀察與避坑規範見 [AGENTS.md](AGENTS.md)；實測視覺化報告見 [reports/001-qwen4-colab-mapping.html](reports/001-qwen4-colab-mapping.html)，LookAtMyQuant 兩個版本的對照見 [reports/002-lookatmyquant-l4-benchmark.md](reports/002-lookatmyquant-l4-benchmark.md)。

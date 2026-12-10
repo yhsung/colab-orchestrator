@@ -136,7 +136,7 @@
 - 切換成本是**啟動時間**，不是下載時間：Qwen4 ready 65.3 s、Inkling ready 36.3 s、lamq 約 90 s（含 Triton/FWHT 編譯）。
 - 每個模型**監聽不同埠**（30000 / 30001 / 30002），`tunnel.sh` 用同一條 SSH 同時轉發三者。沒在跑的那個埠會 `connection refused`，這是正常的，不是故障。
 - 兩個 lamq 版本**共用 30002**：同一時間只會有一個在跑，omp 用兩組 provider（`qwen4-lamq14-colab`、`qwen4-lamq-colab`）區分。
-- 每次開新 session 都要重跑 setup 腳本（`/content` 隨 stop 消失）：Qwen4 約 3 分鐘、Inkling 約 1 分鐘、LookAtMyQuant 3.5 GB split 約 1.5 分鐘、14.7 GB 約 2 分鐘（GCP 直拉實測）。但 `lookatmyquant[cuda]` 的 pip 安裝要約 25 分鐘（見 2.9）。
+- 每次開新 session 都要重跑 setup 腳本（`/content` 隨 stop 消失）：Qwen4 約 3 分鐘、Inkling 約 1 分鐘、LookAtMyQuant 3.5 GB split 約 1.5 分鐘、14.7 GB 約 2 分鐘（GCP 直拉實測）。lamq 安裝預設走快路徑約 10 秒（完整安裝約 25 分鐘，見 2.9）。
 
 **Inkling-2-Mini 實測（2026-12-09，L4）**：
 
@@ -173,8 +173,10 @@
 
 所以 Seppia、llama.cpp 都吃不下，只能用官方的 `lamq` runtime。
 
-**安裝代價**：`uv pip install "lookatmyquant[cuda] @ git+…"` 會釘 `torch==2.14.0` 與整套 NVIDIA CUDA wheel（cu130，約 6 GB）。Colab 對 PyPI 只有 ~5 MB/s，2026-12-11 實測安裝約 **25 分鐘**。
-- Colab 系統本身已有 `torch 2.14.1+cu130` 與 driver `580.82.07`，理論上可改用 `uv venv --system-site-packages` + `uv pip install --no-deps` 省掉這段，**尚未驗證**。
+**安裝代價與快路徑**：`uv pip install "lookatmyquant[cuda] @ git+…"` 會釘 `torch==2.14.0` 與整套 NVIDIA CUDA wheel（cu130，約 6 GB）。Colab 對 PyPI 只有 ~5 MB/s，2026-12-11 實測完整安裝約 **25 分鐘**。
+- **快路徑已驗證（2026-12-11）**：Colab 預裝 `torch 2.14.1+cu130`、`transformers 5.24.1`、`safetensors 0.8.0`。用 `uv venv --system-site-packages` 借系統 torch，再 `uv pip install --no-deps "lookatmyquant[cuda] @ git+…"` 只裝本體，另補 `ninja pillow huggingface_hub`，**實測約 10 秒、venv 25–54 MB**。`setup_lamq_qwen4.sh` 預設 `LAMQ_INSTALL_MODE=auto`：先試快路徑並跑 smoke test（`lamq --help`、`torch.cuda.is_available()`、`import runtime_cuda.qwen4.model`），不過就自動退回完整安裝；也可強制 `LAMQ_INSTALL_MODE=full`。
+- 快路徑與完整安裝的效能一致（14.7 GB：解碼 18.9/36.2 tok/s vs 20.0/35.5，omp E2E 3m07s vs 2m44s），且兩種格式（`qwen4-packed-1`、`-split`）都實測可生成；FWHT 快路徑正常（log 無 `FWHT unavailable`）。
+- 注意版本落差：系統 `transformers 5.24.1` 新於上游釘版 `5.16.1`，`lamq` 已升級到 0.7.0；日後若 import 或 serve 出現相容問題，smoke test 只擋「裝完就壞」，執行期壞掉要靠 `LAMQ_INSTALL_MODE=full` 保底。
 - Colab 的 `python3.13` 沒有可用 `ensurepip`，所以**不能用 `python -m venv`**，必須用 `uv venv`（VM 已預裝 `/usr/local/bin/uv`）。
 - `ninja` 必須在 PATH，否則 CUDA FWHT 會退回較慢的 Triton（`start_lamq_qwen4.sh` 會把 venv 的 `bin` 加進 PATH）。
 

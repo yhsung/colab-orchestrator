@@ -62,6 +62,7 @@
 ## 安裝觀察
 
 - `uv pip install "lookatmyquant[cuda] @ git+…"` 會釘 `torch==2.14.0` 並拉整套 cu130 wheel（約 6 GB）。Colab 對 PyPI 只有約 5 MB/s，**實測 25 分鐘**。
+- **快路徑（同日補測，已採用）**：Colab 預裝 `torch 2.14.1+cu130`／`transformers 5.24.1`／`safetensors 0.8.0`，用 `uv venv --system-site-packages` 加 `uv pip install --no-deps "lookatmyquant[cuda] @ git+…"` 只裝本體（另補 `ninja pillow huggingface_hub`），**約 10 秒、venv 25–54 MB**。解碼與 omp 端對端與完整安裝一致（14.7 GB：36.2 vs 35.5 tok/s；omp 3m07s vs 2m44s），兩種打包格式都可生成，無 `FWHT unavailable` 警告。`setup_lamq_qwen4.sh` 現預設 `LAMQ_INSTALL_MODE=auto`，快路徑 smoke test 不過會自動退回完整安裝。
 - Colab 的 `python3.13` 沒有可用 `ensurepip`，`python -m venv` 會失敗；改用 VM 預裝的 `uv venv`。
 - 缺少 `ninja` 時 CUDA FWHT 會退回 Triton；`start_lamq_qwen4.sh` 把 venv 的 `bin` 加進 PATH 解決。
 - 模型本身下載很快：18.56 GB 約 1.5 分鐘、21.69 GB 約 2 分鐘（HF → GCP）。

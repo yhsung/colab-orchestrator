@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# 在 Colab VM 上以 LookAtMyQuant（lamq）CUDA runtime 啟動 Qwen4-35B-A3B 的
-# 3.5 GB flash split，監聽 127.0.0.1:30002（本機 tunnel 對應 8099）。
+# 在 Colab VM 上以 LookAtMyQuant（lamq）CUDA runtime 啟動 Qwen4-35B-A3B，
+# 監聽 127.0.0.1:30002（本機 tunnel 對應 8099）。預設服務 3.5 GB flash split；
+# 要換 14.7 GB 版：MODEL_ROOT=/content/lamq-qwen4-14 MODEL_ID=…14.7GB（見 switch_model.sh 的 lamq14）。
 #
 # 這是「熱 expert 在記憶體、cold expert 與 n-gram 表從磁碟串流」的格式，
 # 所以參數重點不是 VRAM，而是減少磁碟讀取：
