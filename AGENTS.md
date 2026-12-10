@@ -14,8 +14,10 @@
   - `start_seppia_qwen4.sh`：解析下載後的兩個 GGUF shard 路徑，預設以 `seal2`、512K、22gb budget 啟動 Seppia；可設 `CTX_SIZE=262144 VRAM_BUDGET=20gb` 使用保守 fallback；stdout/stderr 寫入 `/content/seppia-server.log`、PID 寫入 `/content/seppia-server.pid`。
   - `setup_seppia_inkling.sh`：安裝同一版 Seppia 並下載 `thinkingmachines/Inkling-2-Mini`（20.2 GB safetensors），完成時寫 `/content/inkling-setup.rc`。
   - `start_seppia_inkling.sh`：以 `kv=seal2,dense=int8`、預設 512K 啟動 Inkling（監聽 `127.0.0.1:30001`）；`DRAFTER=hybrid CTX_SIZE=1048576` 可切 1M + Hybrid DSpark。
-  - `switch_model.sh`：**單卡輪替入口**（`./switch_model.sh qwen4|inkling`），停掉現有伺服器、啟動另一模型並等到 `/v1/models` 回 200。
-  - `tunnel.sh`：本機 SSH 壓縮端口轉發腳本，一條 SSH 同時轉發 `8097→30000`（Qwen4）與 `8098→30001`（Inkling）。
+  - `switch_model.sh`：**單卡輪替入口**（`./switch_model.sh qwen4|inkling|lamq|lamq14`），停掉現有伺服器、啟動另一模型並等到 `/v1/models` 回 200。
+  - `tunnel.sh`：本機 SSH 壓縮端口轉發腳本，一條 SSH 同時轉發 `8097→30000`（Qwen4）、`8098→30001`（Inkling）與 `8099→30002`（LookAtMyQuant）。
+  - `setup_lamq_qwen4.sh`：用 uv 建 venv、裝 `lookatmyquant[cuda]`＋ninja，再下載 LookAtMyQuant 打包權重（預設 3.5 GB split；可用 `MODEL_REPO`/`MODEL_ROOT`/`RC_FILE` 覆寫成 14.7 GB 版）。
+  - `start_lamq_qwen4.sh`：以 `lamq serve --device cuda` 啟動（監聽 `127.0.0.1:30002`、`--ple-ram-mb 8000`、`--prompt-cache 4`）。
   - `keepalive.sh`：本機 Colab Jupyter kernel 心跳防回收腳本（預設每 `180s` ping 一次、`MAX_MINUTES=60`；每次 ping 套 `PING_TIMEOUT=45` 硬性 alarm，連續失敗 5 次自動退出）。
 
 ---
@@ -49,6 +51,8 @@
 | **L4-24GB** | 24 GB GDDR6 / ~52 GiB | ~2.33 | llama.cpp `UD-IQ4_XS`、`-c 65536 -ctk q8_0 -ctv q8_0`、`ENABLE_MTP=0` | **尚未實機驗證**（若 OOM 退回 `-c 32768 --no-mmproj` 或 `-fit on`）。 |
 | **L4-24GB (Seppia)** | 24 GB GDDR6 / SM89 | ~2.73（實測） | Seppia v0.5.0、UD-IQ4_XS、DFlash2、`seal2`、預設 `--ctx 524288 --vram-budget 22gb`；262K fallback `20gb` | 已在 Colab 實機驗證：512K ready 54.2s、peak 21624MiB；262K peak 20542MiB、TTFT 0.540s、decode 83.4 tok/s、accept 2.10/rnd；OMP tunnel 通過。 |
 | **L4-24GB (Seppia + Inkling)** | 同上（單卡輪替） | ~2.73（實測） | Inkling-2-Mini safetensors、`--drafter none --quant kv=seal2,dense=int8 --ctx 524288` | 2026-12-09 實測：ready 36.3s、peak 19808MiB、parking 13.3GB、`max_model_len` 524288、omp E2E 23.7s。與 Qwen4 共用同一台 L4，以 `switch_model.sh` 輪替。 |
+| **L4-24GB (lamq, 14.7 GB)** | 24 GB / SM89 | ~2.73（實測） | `Qwen4-35B-A3B-LookAtMyQuant-14.7GB`、`lamq serve --device cuda --ple-ram-mb 8000`、ctx 131072 | 2026-12-11 實測：VRAM 14952MiB（含 ctx 15606MiB）、解碼 20–35 tok/s、prefill 183–189 tok/s、omp E2E 2m44s。**本專案推薦的 LookAtMyQuant 版本。** |
+| **L4-24GB (lamq, 3.5 GB split)** | 24 GB / SM89 | ~2.73（實測） | `Qwen4-35B-A3B-LookAtMyQuant-3.5-10.6GB`、`--router-mode stock` | 2026-12-11 實測：VRAM 3892MiB、解碼僅 1.1–1.5 tok/s、omp E2E 21m24s。GPU 使用率 9–14%、`rchar` 234 MB/s、讀碟 0 → 瓶頸在 CPU 端的 cold-expert 串流，不是 GPU。 |
 
 ### 2.4 Seppia Colab 配置
 - 固定採用 Seppia `v0.5.0` Linux x86_64 release；下載資產 SHA-256 為 `3106eb3d02ef6186514647e54aad433bde6ea62e775c91cc942f02b8b882d8a1`。
@@ -125,11 +129,14 @@
 ```bash
 ./switch_model.sh inkling     # -> http://127.0.0.1:8098/v1
 ./switch_model.sh qwen4       # -> http://127.0.0.1:8097/v1
+./switch_model.sh lamq14      # -> http://127.0.0.1:8099/v1（LookAtMyQuant 14.7 GB，推薦）
+./switch_model.sh lamq        # -> http://127.0.0.1:8099/v1（LookAtMyQuant 3.5 GB split，很慢）
 ```
 
-- 切換成本是**啟動時間**，不是下載時間：Qwen4 ready 65.3 s、Inkling ready 36.3 s（實測）。
-- 兩個模型**監聽不同埠**（30000 / 30001），`tunnel.sh` 用同一條 SSH 同時轉發兩者。沒在跑的那個埠會 `connection refused`，這是正常的，不是故障。
-- 每次開新 session 都要重跑兩支 setup 腳本（`/content` 隨 stop 消失）：Qwen4 約 3 分鐘、Inkling 約 1 分鐘（GCP 直拉實測）。
+- 切換成本是**啟動時間**，不是下載時間：Qwen4 ready 65.3 s、Inkling ready 36.3 s、lamq 約 90 s（含 Triton/FWHT 編譯）。
+- 每個模型**監聽不同埠**（30000 / 30001 / 30002），`tunnel.sh` 用同一條 SSH 同時轉發三者。沒在跑的那個埠會 `connection refused`，這是正常的，不是故障。
+- 兩個 lamq 版本**共用 30002**：同一時間只會有一個在跑，omp 用兩組 provider（`qwen4-lamq14-colab`、`qwen4-lamq-colab`）區分。
+- 每次開新 session 都要重跑 setup 腳本（`/content` 隨 stop 消失）：Qwen4 約 3 分鐘、Inkling 約 1 分鐘、LookAtMyQuant 3.5 GB split 約 1.5 分鐘、14.7 GB 約 2 分鐘（GCP 直拉實測）。但 `lookatmyquant[cuda]` 的 pip 安裝要約 25 分鐘（見 2.9）。
 
 **Inkling-2-Mini 實測（2026-12-09，L4）**：
 
@@ -153,6 +160,38 @@
 - Seppia 是**單一生成槽**：請求在第一筆生成還沒結束時進來，會回 **HTTP 503 `server busy`（`retry-after-ms=1000`）**。omp 會自己重試，使用者只會覺得慢。
 - 純解碼實測 **51–63 tok/s**（`--drafter none`）；prompt 重用有效（`reuse=parked reused=32193`）。
 - 同樣一句「17 × 23」的 omp 端對端，實測出現 23.7 s 與 2–8 分鐘兩種結果：差別在 omp 讓它產生多少推理，不是伺服器快慢。因此 `inkling-colab` 在 omp 設定裡把 `maxTokens` 降到 **8192**、`thinking.defaultLevel` 設 `low`，避免單題燒掉數萬 token。
+
+---
+
+### 2.9 LookAtMyQuant（lamq）：自訂打包格式與實測瓶頸
+
+**格式**：`shinmegamiboson/*-LookAtMyQuant-*` 不是 GGUF，也不是 safetensors 整檔，而是作者自訂的 `qwen4-packed-1` / `qwen4-packed-1-split`：
+
+- `layer_XX_packed.safetensors`：dense 層、輸出頭、最熱門的 routed expert（常駐記憶體／VRAM）。
+- `layer_XX_cold.bin`：cold expert，runtime 用 `os.pread` **每 token 從磁碟串流**，只有 256 MB LRU 快取。
+- `ple_ngram.bin`：約 6.7 GB 的 Layer-1 n-gram 事實表，預設也從磁碟查；`--ple-ram-mb` 可釘在 RAM。
+
+所以 Seppia、llama.cpp 都吃不下，只能用官方的 `lamq` runtime。
+
+**安裝代價**：`uv pip install "lookatmyquant[cuda] @ git+…"` 會釘 `torch==2.14.0` 與整套 NVIDIA CUDA wheel（cu130，約 6 GB）。Colab 對 PyPI 只有 ~5 MB/s，2026-12-11 實測安裝約 **25 分鐘**。
+- Colab 系統本身已有 `torch 2.14.1+cu130` 與 driver `580.82.07`，理論上可改用 `uv venv --system-site-packages` + `uv pip install --no-deps` 省掉這段，**尚未驗證**。
+- Colab 的 `python3.13` 沒有可用 `ensurepip`，所以**不能用 `python -m venv`**，必須用 `uv venv`（VM 已預裝 `/usr/local/bin/uv`）。
+- `ninja` 必須在 PATH，否則 CUDA FWHT 會退回較慢的 Triton（`start_lamq_qwen4.sh` 會把 venv 的 `bin` 加進 PATH）。
+
+**實測結論（2026-12-11，L4）**：
+
+| 版本 | VRAM | 解碼 | prefill | omp E2E |
+| :--- | ---: | ---: | ---: | ---: |
+| 14.7 GB（`qwen4-packed-1`，14.6 GB 權重全在 VRAM） | 14,952 MiB | 20–35 tok/s | 183–189 tok/s | 2m44s |
+| 3.5 GB split（`stage6_3p5_10p6gb`，mobile flash split） | 3,892 MiB | **1.1–1.5 tok/s** | — | **21m24s** |
+
+- 3.5 GB split 慢的原因**不是磁碟**：`dd iflag=direct` 4.6 GB/s、隨機 4 KB `pread` 1.2 GB/s、`read_bytes`（真正讀碟）為 0（全在頁快取）。GPU 使用率只有 9–14%，`rchar` 約 234 MB/s → 瓶頸在 CPU 端逐 token 串流／攤平 cold expert。它是為 8 GB 手機設計的，雲端 GPU 反而閒著。
+- `--router-mode fast`（59.3 MB/token）只讓它從 1.14 變成 1.3–1.5 tok/s，沒有實質幫助。
+- 14.7 GB 版的 7 GB n-gram 表仍要查，`--ple-ram-mb 8000` 把它釘進 52 GiB 主機 RAM。
+- omp 單輪 2–3 分鐘是 **32K prompt 的 prefill**（約 3 分鐘）造成，不是解碼；`--prefill-chunk 0` 與 512 量測幾乎相同（189 vs 183 tok/s）。
+- 兩個版本的 4-bit 品質不同：14.7 GB 為 88.59%，3.5 GB split 的 `stock` 是 85.17%、`fast` 只有 74.90%。
+
+**選型建議**：L4 有 24 GB，直接跑 14.7 GB 版；3.5 GB split 只在「單卡記憶體吃緊」或要重現行動裝置行為時才有意義。
 
 ---
 
@@ -183,7 +222,7 @@
 ## 4. 網路隧道策略（SSH 優先、嚴禁依賴免費 Quick Tunnel）
 
 1. **首選：比照 `colab-comfyui-deployer` 使用 SSH `-C -L` 壓縮本地轉發**：
-   - 使用 `/Users/yhsung/.agents/skills/colab-comfyui-deployer/scripts/setup_ssh_config.sh --session qwen4 --port 8097 --remote-port 30000` 寫入 `~/.ssh/config`（`Host colab-qwen4`，共用 `~/.ssh/colab_ed25519`），並透過 `./tunnel.sh` 用**同一條 SSH 同時轉發** 遠端 `30000 → 本機 8097`（Qwen4）與 `30001 → 本機 8098`（Inkling）。
+   - 使用 `/Users/yhsung/.agents/skills/colab-comfyui-deployer/scripts/setup_ssh_config.sh --session qwen4 --port 8097 --remote-port 30000` 寫入 `~/.ssh/config`（`Host colab-qwen4`，共用 `~/.ssh/colab_ed25519`），並透過 `./tunnel.sh` 用**同一條 SSH 同時轉發** 遠端 `30000 → 本機 8097`（Qwen4）、`30001 → 本機 8098`（Inkling）與 `30002 → 本機 8099`（LookAtMyQuant）。
    - **macOS 沒有 `setsid`**：`nohup ./tunnel.sh &` 會在啟動它的 shell 結束時一起被收掉（日誌空白、`lsof` 看不到 `8097`）。要脫離請用 `python3 -c 'import subprocess; subprocess.Popen(["/bin/bash","tunnel.sh"], start_new_session=True, stdout=open("tunnel.log","ab"), stderr=subprocess.STDOUT)'`。
    - **開機後先單測 SSH 權限**：執行 `/Users/yhsung/.local/bin/colab ssh -s qwen4 -- echo ok`。
    - **單連線限制**：Colab 同一運行時通常限制最多 **1 條**並發 SSH 連線（開第二條會回 HTTP `429`）；唯一的 SSH 連線專留給 `./tunnel.sh`，遠端維運與檢查一律走 `colab exec -s qwen4`。
@@ -221,7 +260,7 @@
           supportsTools: true
   ```
 
-- **單卡輪替需要兩組 provider**，分別指向兩個埠。`id` 必須與該模型伺服器 `/v1/models` 回的 `id` 一致，否則 omp 會找不到模型：
+- **單卡輪替需要四組 provider**，分別指向對應的埠。`id` 必須與該模型伺服器 `/v1/models` 回的 `id` 一致，否則 omp 會找不到模型：
   ```yaml
     qwen4-colab:                          # 8097 -> 遠端 30000
       baseUrl: http://127.0.0.1:8097/v1
@@ -247,6 +286,30 @@
           maxTokens: 32768
           reasoning: true
           supportsTools: true
+    qwen4-lamq14-colab:                   # 8099 -> 遠端 30002（14.7 GB 版）
+      baseUrl: http://127.0.0.1:8099/v1
+      api: openai-completions
+      auth: none
+      models:
+        - id: shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-14.7GB
+          name: Qwen4-35B-A3B LookAtMyQuant 14.7GB (lamq Colab L4)
+          input: [text]
+          contextWindow: 131072
+          maxTokens: 8192
+          reasoning: true
+          supportsTools: true
+    qwen4-lamq-colab:                     # 8099 -> 遠端 30002（3.5 GB split，與上者互斥）
+      baseUrl: http://127.0.0.1:8099/v1
+      api: openai-completions
+      auth: none
+      models:
+        - id: shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-3.5-10.6GB
+          name: Qwen4-35B-A3B LookAtMyQuant 3.5GB split (lamq Colab L4)
+          input: [text]
+          contextWindow: 131072
+          maxTokens: 8192
+          reasoning: true
+          supportsTools: true
   ```
 - 沒在服務的那一組 provider，呼叫時會 `connection refused`（該埠沒有伺服器）。這是輪替的正常狀態，不是設定錯誤。
 - **這份設定也納入版控**：`profiles/omp-models.yml` 是完整 profile，`profiles/install_omp_profile.sh install|restore` 負責安裝與還原（安裝前備份成 `models.yml.bak`，一律 0600）。
@@ -261,7 +324,10 @@
    ```bash
    omp -p --no-session --model qwen4-colab/Qwen/Qwen4-35B-A3B "Reply with QWEN4_COLAB_OK and the result of 17 * 23."
    omp -p --no-session --model inkling-colab/thinkingmachines/Inkling-2-Mini "Reply with INKLING_COLAB_OK and the result of 17 * 23."
+   omp -p --no-session --model qwen4-lamq14-colab/shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-14.7GB "Reply with LAMQ14_COLAB_OK and the result of 17 * 23."
    ```
+   - lamq 的 14.7 GB 版單輪約 **2 分 44 秒**（32K prompt 的 prefill 佔大部分），屬正常，不要當成卡住。
+   - 3.5 GB split 的同一條命令實測 **21 分 24 秒**，只建議當格式驗證用。
 4. **輪替後只驗「當前模型」那一組**：`./switch_model.sh inkling` 成功時會自己印出 8098 的 `/v1/models`；另一埠 `connection refused` 屬正常。
 5. **切換要當成會失敗的動作**：`colab exec` 偶發 `RuntimeError: Connection was lost.`，此時遠端完全沒執行（2026-12-09 實測一次，Inkling 原封不動還在跑）。`switch_model.sh` 因此內建 3 次重試，且只用外部的 `/v1/models` 200 判定成功，不信 exec 的輸出。
 

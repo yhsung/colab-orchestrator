@@ -81,6 +81,45 @@ providers:
           efforts: [low, high]
           defaultLevel: low
 
+  # 8099 -> 遠端 30002：Qwen4-35B-A3B LookAtMyQuant 3.5 GB flash split（lamq / CUDA）
+  # 熱 expert 在記憶體，cold expert 與 n-gram 表從 /content 串流，速度受磁碟 I/O 限制。
+  qwen4-lamq-colab:
+    baseUrl: http://127.0.0.1:8099/v1
+    api: openai-completions
+    auth: none
+    models:
+      - id: shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-3.5-10.6GB
+        name: Qwen4-35B-A3B LookAtMyQuant 3.5GB split (lamq Colab L4)
+        input: [text]
+        contextWindow: 131072
+        maxTokens: 8192
+        reasoning: true
+        supportsTools: true
+        thinking:
+          mode: effort
+          efforts: [low, high]
+          defaultLevel: low
+
+  # 8099 -> 遠端 30002：Qwen4-35B-A3B LookAtMyQuant 14.7 GB（lamq / CUDA）
+  # 同一系列但非 split 版本：14.6 GB 權重全在 VRAM，只有 7 GB n-gram 表從磁碟串流。
+  # 實測 64 token 20–23 tok/s、256 token 35.5 tok/s（3.5 GB split 只有 1.1–1.5 tok/s）。
+  qwen4-lamq14-colab:
+    baseUrl: http://127.0.0.1:8099/v1
+    api: openai-completions
+    auth: none
+    models:
+      - id: shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-14.7GB
+        name: Qwen4-35B-A3B LookAtMyQuant 14.7GB (lamq Colab L4)
+        input: [text]
+        contextWindow: 131072
+        maxTokens: 8192
+        reasoning: true
+        supportsTools: true
+        thinking:
+          mode: effort
+          efforts: [low, high]
+          defaultLevel: low
+
   # ---- 臨時 Quick Tunnel（trycloudflare，最多 200 次請求；勿當主力）----
   # baseUrl 每次重開 tunnel 都會變，貼新 URL 前先確認 /v1/models 回 200。
   strata-colab:
